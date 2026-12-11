@@ -28,7 +28,7 @@ const ClipboardGroupSelectControl: FC<ClipboardGroupSelectControlProps> = (
   props,
 ) => {
   const { t } = useTranslation("preferences");
-  const { disabled, onChange, setting, value } = props;
+  const { disabled, labelledBy, onChange, setting, value } = props;
   const [groups, setGroups] = useState<ClipboardGroupRecord[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -91,10 +91,13 @@ const ClipboardGroupSelectControl: FC<ClipboardGroupSelectControlProps> = (
 
   return (
     <Select
+      aria-labelledby={labelledBy}
+      className="w-36 max-w-full"
       disabled={disabled}
       loading={loading}
       onChange={handleChange}
       options={options}
+      popupMatchSelectWidth={false}
       value={value}
     />
   );

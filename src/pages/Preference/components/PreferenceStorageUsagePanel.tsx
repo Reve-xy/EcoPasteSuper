@@ -5,7 +5,7 @@ import { cn } from "@/utils/cn";
 import type { PreferenceStorageState } from "../types/preferences";
 import {
   formatBytes,
-  storageMeterClass,
+  storageMeterPercent,
   storageTargetBytes,
   storageToneClass,
 } from "../utils/storageUsage";
@@ -32,9 +32,9 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
     state === "loading"
       ? t("storage.loading")
       : t("storage.usage", { target: targetLabel, total: totalLabel });
-  const meterClassName = isReady
-    ? storageMeterClass(storageUsage.totalBytes)
-    : "w-1/5";
+  const meterPercent = isReady
+    ? storageMeterPercent(storageUsage.totalBytes)
+    : 20;
   const storageToneClassName = isReady
     ? storageToneClass(storageUsage.totalBytes)
     : { bg: "bg-ant-success", text: "text-ant-success" };
@@ -71,8 +71,8 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
             className={cn(
               "block h-full rounded-full transition-all motion-reduce:transition-none",
               state === "error" ? "bg-ant-error" : storageToneClassName.bg,
-              meterClassName,
             )}
+            style={{ width: `${meterPercent}%` }}
           />
         </div>
       </div>

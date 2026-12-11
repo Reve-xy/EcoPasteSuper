@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
 import type { FC, ReactNode } from "react";
+import { useAppReducedMotion } from "@/hooks/useAppReducedMotion";
 import { PREVIEW_CONTENT_TRANSITION } from "../constants";
 
 interface PreviewContentTransitionProps {
@@ -12,6 +13,7 @@ interface PreviewContentTransitionProps {
  */
 const PreviewContentTransition: FC<PreviewContentTransitionProps> = (props) => {
   const { children, contentKey } = props;
+  const reduceMotion = useAppReducedMotion();
 
   return (
     <AnimatePresence initial={false} mode="wait">
@@ -21,7 +23,7 @@ const PreviewContentTransition: FC<PreviewContentTransitionProps> = (props) => {
         exit={{ opacity: 0, y: -1 }}
         initial={{ opacity: 0, y: 1 }}
         key={contentKey}
-        transition={PREVIEW_CONTENT_TRANSITION}
+        transition={reduceMotion ? { duration: 0 } : PREVIEW_CONTENT_TRANSITION}
       >
         {children}
       </motion.div>

@@ -1,7 +1,7 @@
 //! 剪贴板相关命令：手动重新读取、解析图片路径。供前端按需触发。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -21,14 +21,14 @@ use crate::db::items::{
 };
 use crate::db::models::{
     ClipboardAction, ClipboardApp, ClipboardGroup, ClipboardItem, ClipboardItemPage,
-    ClipboardItemQuery, ClipboardKind, ClipboardSubKind, FileEntry, Platform,
+    ClipboardItemQuery, ClipboardKind, ClipboardListEntry, ClipboardSubKind, FileEntry, Platform,
 };
 use crate::db::DatabaseState;
 use crate::settings::SettingsStore;
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
 
 /// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.CLIPBOARD_UPDATED` 一一对应。
-const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
+use crate::clipboard::CLIPBOARD_UPDATED_EVENT;
 
 /// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED` 一一对应。
 const CLIPBOARD_GROUPS_UPDATED_EVENT: &str = "clipboard-groups://updated";
@@ -55,6 +55,7 @@ pub struct ClipboardGroupInput {
     pub icon: String,
     #[serde(default)]
     pub is_hidden: bool,
+    pub retention_days: Option<u32>,
 }
 
 /// 批量保存自定义分组排序和主界面显隐状态的输入。
@@ -88,7 +89,10 @@ pub async fn read_clipboard(
         let source = detect_frontmost();
         let reader = ClipboardReader::new()?;
         let settings = app.state::<SettingsStore>().snapshot();
-        let payload = reader.read_with_capture(&settings.clipboard.capture)?;
+        let payload = reader.read_with_capture(
+            &settings.clipboard.capture,
+            settings.clipboard.content.copy_plain,
+        )?;
         let item = match payload {
             Some(payload) => build_item_with_settings(
                 &store,
@@ -169,7 +173,7 @@ pub async fn get_clipboard_app_icon_path(
 
 /// 将图片历史记录另存为本地 PNG 文件。
 ///
-/// 保存对话框默认打开系统下载目录，用户可在对话框中自由选择最终位置。
+/// 保存对话框优先打开用户配置的目录，路径不可用时使用系统下载目录。
 #[tauri::command]
 pub async fn save_clipboard_image_to_file(
     app: AppHandle,
@@ -177,6 +181,11 @@ pub async fn save_clipboard_image_to_file(
     store: State<'_, ImageStore>,
     id: String,
 ) -> Result<Option<String>> {
+    static SAVE_DIALOG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_only_dialog) = SAVE_DIALOG.try_lock() else {
+        return Ok(None);
+    };
+
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?
@@ -195,7 +204,7 @@ pub async fn save_clipboard_image_to_file(
         return Err(AppError::Clipboard("image file does not exist".to_owned()));
     }
 
-    let _auto_hide_guard = ClipboardAutoHideSuspendGuard::new();
+    let _auto_hide_guard = window::suspend_clipboard_window_auto_hide();
     let mut dialog = app
         .dialog()
         .file()
@@ -207,16 +216,47 @@ pub async fn save_clipboard_image_to_file(
             crate::i18n::clipboard_menu::Key::SaveImage,
         ));
 
-    match app.path().download_dir() {
-        Ok(download_dir) => {
-            dialog = dialog.set_directory(download_dir);
-        }
-        Err(err) => {
-            log::warn!("resolve download directory for image save failed: {err}");
-        }
+    let settings = app.state::<SettingsStore>().snapshot();
+    let directory = resolve_image_save_directory(
+        &settings.clipboard.content.image_save_directory,
+        || match app.path().download_dir() {
+            Ok(download_dir) => Some(download_dir),
+            Err(err) => {
+                log::warn!("resolve download directory for image save failed: {err}");
+                None
+            }
+        },
+    );
+    if let Some(directory) = directory {
+        dialog = dialog.set_directory(directory);
     }
 
-    let Some(target_path) = dialog.blocking_save_file() else {
+    #[cfg(target_os = "windows")]
+    let dialog = {
+        let owner = window::get_window(&app, CLIPBOARD_WINDOW_LABEL)?;
+        // The history panel normally leaves the foreground with the external program.
+        // Give the modal an active owner and let its native controls receive Enter and Esc.
+        if let Err(err) = window::set_clipboard_window_editing(&app, true) {
+            if let Err(reset) = window::set_clipboard_window_editing(&app, false) {
+                log::warn!("reset clipboard window after failed save dialog preparation: {reset}");
+            }
+            return Err(err);
+        }
+        dialog.set_parent(&owner)
+    };
+
+    let (choose, selection) = tokio::sync::oneshot::channel();
+    dialog.save_file(move |path| {
+        let _ = choose.send(path);
+    });
+    let selected = selection.await;
+    #[cfg(target_os = "windows")]
+    if let Err(err) = window::set_clipboard_window_editing(&app, false) {
+        log::warn!("restore clipboard window after image save dialog failed: {err}");
+    }
+    let Some(target_path) =
+        selected.map_err(|err| AppError::Clipboard(format!("save image dialog failed: {err}")))?
+    else {
         return Ok(None);
     };
 
@@ -253,6 +293,7 @@ pub struct FileIconResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardAppView {
+    pub filter_id: Option<String>,
     pub id: String,
     pub name: String,
     pub icon_file: Option<String>,
@@ -304,6 +345,7 @@ pub struct ClipboardPreviewFileEntry {
 /// `file_types` 来自 `clipboard_items.file_types`（如 "d,f,f"），`index` 为路径在列表中的索引（0-based）。
 #[tauri::command]
 pub async fn get_file_icon_path(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     file_icon_store: State<'_, FileIconStore>,
     path: String,
@@ -311,9 +353,15 @@ pub async fn get_file_icon_path(
     index: usize,
 ) -> Result<FileIconResult> {
     let pool = db.pool().await;
-    let (icon_path, exists) =
-        resolve_file_icon_path(&pool, &file_icon_store, &path, file_types.as_deref(), index)
-            .await?;
+    let (icon_path, exists) = resolve_file_icon_path(
+        &app,
+        &pool,
+        &file_icon_store,
+        &path,
+        file_types.as_deref(),
+        index,
+    )
+    .await?;
 
     Ok(FileIconResult { icon_path, exists })
 }
@@ -341,6 +389,7 @@ pub async fn get_clipboard_preview_payload(
         .sensitive
         .redact_secrets;
     let payload = build_clipboard_preview_payload(
+        &app,
         &pool,
         &image_store,
         &file_icon_store,
@@ -381,23 +430,39 @@ pub async fn write_to_clipboard(
         should_write_plain_for_copy(plain, item.kind, settings.clipboard.content.copy_plain);
     let hide_after_copy = settings.clipboard.content.copy_then_hide_window;
 
-    crate::clipboard::write_to_clipboard(&store, guard.inner().as_ref(), &item, write_plain)?;
+    let formats = crate::db::formats::find_item_formats_for(&pool, &item).await?;
+    crate::clipboard::write_item_to_clipboard(
+        &store,
+        guard.inner().as_ref(),
+        &item,
+        write_plain,
+        &formats,
+        crate::i18n::current_language(&app),
+    )?;
     mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await?;
 
-    if hide_after_copy {
-        hide_clipboard_window_after_copy(&app);
+    // 应用内复制成功（S01）：系统剪贴板写入成功即计数。
+    if settings.clipboard.stats.enabled {
+        crate::db::metrics::record_metric_best_effort(
+            &pool,
+            crate::db::metrics::METRIC_IN_APP_COPY,
+            item.source_app_id.as_deref(),
+            1,
+            0,
+        )
+        .await;
+    }
+
+    if should_hide_after_copy(hide_after_copy, window::is_clipboard_window_pinned()) {
+        if let Err(err) = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL) {
+            log::warn!("hide clipboard window after copy failed: {err:?}");
+        }
     }
 
     Ok(())
 }
 
-/// 「点击列表项 → 自动粘贴」的组合命令：写回剪贴板 + 隐藏剪贴板窗口 + 触发系统级粘贴。
-///
-/// 窗口已是非激活面板（macOS NSPanel `nonactivating_panel` / Windows `focusable=false`），
-/// show 时不会把前台 App 推走，前台焦点始终在用户原窗口。
-/// macOS 上 panel 会成为 key window，CGEvent ⌘V 若不先 hide 会被 panel 自己吞掉，
-/// hide 后插入 50ms 让 panel 真正 order_out（hide_window 是 run_on_main_thread 异步派发，
-/// 右键菜单触发时主线程仍在处理菜单关闭，不等会出现 ⌘V 早于 hide 完成的竞态）。
+/// 写回历史记录，核对动作发起时的前台目标，再派发系统粘贴。
 #[tauri::command]
 pub async fn paste_clipboard_item(
     app: AppHandle,
@@ -407,6 +472,14 @@ pub async fn paste_clipboard_item(
     id: String,
     plain: bool,
 ) -> Result<()> {
+    // 同一次按键可能被前端多处触发；没有互斥时每次调用都会注入一次 Ctrl+V，内容被粘贴多份。
+    let Ok(_in_flight) = crate::keystroke::PASTE_IN_FLIGHT.try_lock() else {
+        log::warn!("paste clipboard item ignored: another paste is in flight");
+
+        return Ok(());
+    };
+
+    let target = window::HistoryPasteTarget::capture(&app);
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?
@@ -420,37 +493,142 @@ pub async fn paste_clipboard_item(
         settings.clipboard.content.paste_files_as_path,
     );
 
-    crate::clipboard::write_to_clipboard(&store, guard.inner().as_ref(), &item, write_plain)?;
-    mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await?;
+    let formats = crate::db::formats::find_item_formats_for(&pool, &item).await?;
+    crate::clipboard::write_item_to_clipboard(
+        &store,
+        guard.inner().as_ref(),
+        &item,
+        write_plain,
+        &formats,
+        crate::i18n::current_language(&app),
+    )?;
+    paste_to_history_target(
+        &app,
+        target,
+        #[cfg(target_os = "linux")]
+        crate::gnome_wayland::last_write_generation(),
+    )
+    .await?;
 
-    if window::is_clipboard_window_pinned() {
-        // 固定时窗口保持可见：macOS 上 panel 仍是 key window 会吞掉 ⌘V，需先 resign key
-        // 让键焦点回到前台 App 的窗口；Windows 剪贴板窗口 focusable=false，无需处理。
-        #[cfg(target_os = "macos")]
-        if let Err(err) = window::macos::resign_clipboard_panel_key(&app) {
-            log::warn!("resign clipboard panel key before paste failed: {err:?}");
-        }
-    } else if let Err(err) = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL) {
-        log::warn!("hide clipboard window before paste failed: {err:?}");
+    if let Err(err) = mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await {
+        log::warn!("update usage after history paste failed: {err}");
     }
 
-    // hide / resign 都是 run_on_main_thread 异步派发；不等一拍，simulate_paste 的 ⌘V
-    // 会赶在 panel 真正 order_out / 让出 key 前命中 panel 自己（webview 吞掉）。
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    crate::keystroke::simulate_paste()?;
-
-    // 固定窗口下粘贴完把 key 拿回来，让用户继续用键盘 / 列表操作；
-    // 再等一拍让 ⌘V 事件被目标 App 消费完，避免 make_key 抢回焦点把按键吞回 panel。
-    if window::is_clipboard_window_pinned() {
-        #[cfg(target_os = "macos")]
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if let Err(err) = window::macos::make_clipboard_panel_key(&app) {
-                log::warn!("restore clipboard panel key after paste failed: {err:?}");
-            }
-        }
+    // 粘贴触发成功（S01）：按键注入调用成功即计数，不宣称目标应用已接收。
+    if settings.clipboard.stats.enabled {
+        crate::db::metrics::record_metric_best_effort(
+            &pool,
+            crate::db::metrics::METRIC_PASTE,
+            item.source_app_id.as_deref(),
+            1,
+            0,
+        )
+        .await;
     }
+
+    Ok(())
+}
+
+/// 将已写回的内容发给动作开始时记录的应用，按平台处理面板交接。
+pub(super) async fn paste_to_history_target(
+    app: &AppHandle,
+    target: Option<window::HistoryPasteTarget>,
+    #[cfg(target_os = "linux")] write_generation: Option<u32>,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if !crate::keystroke::history_paste_permitted() {
+        return Err(history_paste_error(
+            app,
+            crate::i18n::keys::CommandKey::PastePermissionMissing,
+        ));
+    }
+
+    let failure = crate::i18n::keys::CommandKey::PasteTargetUnavailable;
+    #[cfg(target_os = "linux")]
+    let failure = if crate::gnome_wayland::is_wayland() {
+        crate::i18n::keys::CommandKey::GnomeWaylandManualPasteRequired
+    } else {
+        failure
+    };
+    let target = target.ok_or_else(|| history_paste_error(app, failure))?;
+    let auto_hide_guard = window::suspend_clipboard_window_auto_hide();
+    let outcome = target
+        .paste(
+            app,
+            #[cfg(target_os = "linux")]
+            write_generation,
+        )
+        .await;
+    if let Err(err) = outcome {
+        log::warn!("history paste dispatch failed: {err}");
+        return Err(history_paste_error(app, failure));
+    }
+
+    #[cfg(target_os = "macos")]
+    if window::is_clipboard_window_pinned() {
+        // 将焦点留给目标窗口一拍，再让固定面板恢复键盘操作。
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if let Err(err) = window::macos::make_clipboard_panel_key(app) {
+            log::warn!("restore clipboard panel key after paste failed: {err}");
+        }
+    } else if let Err(err) = window::hide_window(app, CLIPBOARD_WINDOW_LABEL) {
+        log::warn!("hide clipboard window after paste failed: {err}");
+    }
+    drop(auto_hide_guard);
+
+    Ok(())
+}
+
+fn history_paste_error(app: &AppHandle, key: crate::i18n::keys::CommandKey) -> AppError {
+    AppError::Clipboard(
+        crate::i18n::commands::label(crate::i18n::current_language(app), key).to_owned(),
+    )
+}
+
+/// 「按格式粘贴颜色」：把颜色条目解析为 RGB 后按 HEX / RGB / CMYK 格式写回剪贴板。
+#[tauri::command]
+pub async fn write_color_to_clipboard(
+    db: State<'_, DatabaseState>,
+    guard: State<'_, Arc<WritebackGuard>>,
+    id: String,
+    format: String,
+) -> Result<()> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+
+    let source = item.summary.as_deref().unwrap_or(&item.content);
+    let color = crate::clipboard::parse_color(source)
+        .map_err(|err| AppError::Clipboard(format!("无法解析颜色值：{err}")))?;
+    let text = color.format(crate::clipboard::ColorFormat::parse(&format)?);
+
+    crate::clipboard::write_raw_text(guard.inner().as_ref(), &text)
+}
+
+/// 「运行指令」：执行 Windows 系统指令条目（白名单二次校验，隐藏控制台窗口）。
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn run_clipboard_command(db: State<'_, DatabaseState>, id: String) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+
+    let command = item.content.trim();
+    if item.sub_kind != Some(ClipboardSubKind::Command)
+        || !crate::clipboard::is_whitelisted_command(command)
+    {
+        return Err(AppError::Clipboard("指令不在可运行白名单内".to_owned()));
+    }
+
+    std::process::Command::new("cmd")
+        .args(["/C", command])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|err| AppError::Other(anyhow::anyhow!("{err}")))?;
 
     Ok(())
 }
@@ -458,6 +636,144 @@ pub async fn paste_clipboard_item(
 /// 计算复制写回是否强制走纯文本；默认复制纯文本只作用于文本记录。
 fn should_write_plain_for_copy(force_plain: bool, kind: ClipboardKind, copy_plain: bool) -> bool {
     force_plain || kind == ClipboardKind::Text && copy_plain
+}
+
+/// 「选中文本 → 复制」：把卡片内选中的一段纯文本写回系统剪贴板。
+/// 不入库、不计复用；登记回环抑制避免监听把选中文本再次捕获。
+#[tauri::command]
+pub async fn write_text_to_clipboard(
+    guard: State<'_, Arc<WritebackGuard>>,
+    text: String,
+) -> Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+
+    crate::clipboard::write_raw_text(guard.inner().as_ref(), &text)
+}
+
+/// 百度 OCR 配置状态：凭据是否已配置（keyring 内敏感值不外露）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaiduOcrConfigView {
+    pub configured: bool,
+}
+
+/// 智谱 OCR 配置状态：API Key 是否已配置（keyring 内敏感值不外露）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZhipuOcrConfigView {
+    pub configured: bool,
+}
+
+/// 读取百度 OCR 配置状态。
+#[tauri::command]
+pub async fn get_baidu_ocr_config() -> Result<BaiduOcrConfigView> {
+    Ok(BaiduOcrConfigView {
+        configured: crate::clipboard::ocr::is_configured(),
+    })
+}
+
+/// 保存百度 OCR 凭据；空串字段保留旧值（与 S3 配置的合并语义一致）。
+#[tauri::command]
+pub async fn set_baidu_ocr_config(api_key: String, secret_key: String) -> Result<()> {
+    crate::clipboard::ocr::save_credentials(&api_key, &secret_key)
+}
+
+/// 测试百度 OCR 凭据（换取 access_token 即视为成功）。
+/// 传入非空 Key 时验证传入值（保存前测试），否则验证已存凭据。
+#[tauri::command]
+pub async fn test_baidu_ocr_connection(
+    api_key: Option<String>,
+    secret_key: Option<String>,
+) -> Result<()> {
+    let (api_key, secret_key) = match (api_key, secret_key) {
+        (Some(api_key), Some(secret_key))
+            if !api_key.trim().is_empty() && !secret_key.trim().is_empty() =>
+        {
+            (api_key, secret_key)
+        }
+        _ => {
+            let stored = crate::clipboard::ocr::load_credentials();
+            (stored.api_key, stored.secret_key)
+        }
+    };
+
+    if api_key.trim().is_empty() || secret_key.trim().is_empty() {
+        return Err(AppError::Clipboard(
+            "请先填写 API Key 与 Secret Key".to_owned(),
+        ));
+    }
+
+    crate::clipboard::ocr::fetch_token(&api_key, &secret_key).await?;
+    Ok(())
+}
+
+/// 清空百度 OCR 凭据（断开云端识别）。
+#[tauri::command]
+pub async fn clear_baidu_ocr_config() -> Result<()> {
+    crate::clipboard::ocr::clear_credentials()
+}
+
+/// 读取智谱 OCR 配置状态（敏感值不回显）。
+#[tauri::command]
+pub async fn get_zhipu_ocr_config() -> Result<ZhipuOcrConfigView> {
+    Ok(ZhipuOcrConfigView {
+        configured: crate::clipboard::ocr::zhipu::is_configured(),
+    })
+}
+
+/// 保存智谱 OCR API Key；空串视为清空。
+#[tauri::command]
+pub async fn set_zhipu_ocr_config(api_key: String) -> Result<()> {
+    crate::clipboard::ocr::zhipu::save_credentials(&api_key)
+}
+
+/// 测试智谱 API Key：传入非空时验证传入值（保存前测试），否则验证已存凭据。
+#[tauri::command]
+pub async fn test_zhipu_ocr_connection(api_key: Option<String>) -> Result<()> {
+    let key = match api_key {
+        Some(key) if !key.trim().is_empty() => key,
+        _ => crate::clipboard::ocr::zhipu::load_credentials().api_key,
+    };
+
+    crate::clipboard::ocr::zhipu::test_connection(&key).await
+}
+
+/// 清空智谱 OCR 凭据（断开云端识别）。
+#[tauri::command]
+pub async fn clear_zhipu_ocr_config() -> Result<()> {
+    crate::clipboard::ocr::zhipu::clear_credentials()
+}
+
+/// 「选中文本 → 粘贴」：写回选中的一段纯文本并触发系统级粘贴。
+/// 窗口隐藏与粘贴时序复用 [`paste_clipboard_item`] 的结论，见其注释。
+#[tauri::command]
+pub async fn paste_text(
+    app: AppHandle,
+    guard: State<'_, Arc<WritebackGuard>>,
+    text: String,
+) -> Result<()> {
+    let trimmed = text.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+
+    let Ok(_in_flight) = crate::keystroke::PASTE_IN_FLIGHT.try_lock() else {
+        log::debug!("selected text paste ignored: another paste is in flight");
+        return Ok(());
+    };
+
+    let target = window::HistoryPasteTarget::capture(&app);
+    crate::clipboard::write_raw_text(guard.inner().as_ref(), &trimmed)?;
+
+    paste_to_history_target(
+        &app,
+        target,
+        #[cfg(target_os = "linux")]
+        crate::gnome_wayland::last_write_generation(),
+    )
+    .await
 }
 
 /// 计算粘贴写回是否强制走纯文本；文本去格式与文件路径粘贴分别由各自设置控制。
@@ -499,15 +815,9 @@ async fn mark_item_reused_if_enabled(
     Ok(())
 }
 
-/// 从历史复制后按设置隐藏剪贴板窗口；固定状态下尊重用户显式 pin。
-fn hide_clipboard_window_after_copy(app: &AppHandle) {
-    if window::is_clipboard_window_pinned() {
-        return;
-    }
-
-    if let Err(err) = window::hide_window(app, CLIPBOARD_WINDOW_LABEL) {
-        log::warn!("hide clipboard window after copy failed: {err:?}");
-    }
+/// Pinning keeps the history window available for repeated copies.
+fn should_hide_after_copy(hide_after_copy: bool, pinned: bool) -> bool {
+    hide_after_copy && !pinned
 }
 
 /// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0, updatedAtDesc）；
@@ -524,10 +834,21 @@ pub async fn list_clipboard_items(
     app_icon_store: State<'_, AppIconStore>,
     file_icon_store: State<'_, FileIconStore>,
     query: Option<ClipboardItemQuery>,
+    anchor_id: Option<String>,
 ) -> Result<ClipboardItemPage> {
     let pool = db.pool().await;
     let q = query.unwrap_or_default();
-    let (mut items, total) = crate::db::items::query_items_page(&pool, &q).await?;
+    let anchored_page = match anchor_id {
+        Some(id) => crate::db::items::query_items_around_anchor(&pool, &q, &id).await?,
+        None => None,
+    };
+    let (mut items, total, anchor) = match anchored_page {
+        Some((items, total, anchor)) => (items, total, Some(anchor)),
+        None => {
+            let (items, total) = crate::db::items::query_items_page(&pool, &q).await?;
+            (items, total, None)
+        }
+    };
     let now = Local::now();
     let settings = app.state::<SettingsStore>().snapshot();
     let file_entry_limit = settings.clipboard.display.file_entry_limit();
@@ -535,18 +856,118 @@ pub async fn list_clipboard_items(
     for item in &mut items {
         attach_image_thumbnail_path(&image_store, item).await?;
         attach_source_app_icon_path(&app_icon_store, item);
-        attach_file_entries(&pool, &file_icon_store, item, file_entry_limit).await?;
+        attach_file_entries(&app, &pool, &file_icon_store, item, file_entry_limit).await?;
         attach_color_preview(item);
         attach_display_created_at(item, &now);
         redact_sensitive_list_item(item, redact_sensitive);
         item.available_actions = compute_available_actions(item);
     }
-    let has_more = q.offset + (items.len() as i64) < total;
+
+    let mut entries: Vec<ClipboardListEntry> = items
+        .into_iter()
+        .map(|item| ClipboardListEntry {
+            item,
+            match_snippet: None,
+        })
+        .collect();
+    attach_match_snippets(&pool, &mut entries, q.keyword.as_deref(), redact_sensitive).await?;
+
+    let offset = anchor.as_ref().map_or(q.offset, |anchor| anchor.offset);
+    let has_more = offset + (entries.len() as i64) < total;
     Ok(ClipboardItemPage {
-        list: items,
+        list: entries,
         total,
         has_more,
+        anchor,
     })
+}
+
+/// 命中片段半径（字符）：首个命中位置前后各取这么多字符的上下文窗口。
+const SNIPPET_RADIUS_CHARS: usize = 40;
+
+/// 为关键词命中的文本条目生成有限命中片段（P04）：列表载荷刻意裁掉正文，
+/// 这里只为当前页（≤ 分页大小）文本条目按 id 补取全文，取首个命中位置
+/// 前后的窗口返回。拼音 / 备注命中（正文无字面命中）与敏感条目不生成。
+async fn attach_match_snippets(
+    pool: &sqlx::SqlitePool,
+    entries: &mut [ClipboardListEntry],
+    keyword: Option<&str>,
+    redact_sensitive: bool,
+) -> Result<()> {
+    let Some(keyword) = keyword.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+
+    let ids: Vec<String> = entries
+        .iter()
+        .filter(|entry| {
+            entry.item.kind == ClipboardKind::Text && !(entry.item.is_sensitive && redact_sensitive)
+        })
+        .map(|entry| entry.item.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut select = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, content FROM clipboard_items WHERE id IN (",
+    );
+    let mut separated = select.separated(", ");
+    for id in &ids {
+        separated.push_bind(id);
+    }
+    select.push(")");
+    let rows: Vec<(String, String)> = select
+        .build_query_as()
+        .fetch_all(pool)
+        .await
+        .map_err(|err| AppError::Other(anyhow::anyhow!("{err}")))?;
+    let contents: std::collections::HashMap<String, &str> = rows
+        .iter()
+        .map(|(id, content)| (id.clone(), content.as_str()))
+        .collect();
+
+    for entry in entries.iter_mut() {
+        if entry.item.kind != ClipboardKind::Text {
+            continue;
+        }
+        let Some(content) = contents.get(entry.item.id.as_str()) else {
+            continue;
+        };
+        entry.match_snippet = build_match_snippet(content, keyword);
+    }
+
+    Ok(())
+}
+
+/// 取首个命中（大小写不敏感）前后各 [`SNIPPET_RADIUS_CHARS`] 字符的窗口；
+/// 首尾截断处加省略号。正文无字面命中返回 `None`。
+fn build_match_snippet(content: &str, keyword: &str) -> Option<String> {
+    let haystack = content.to_lowercase();
+    let needle = keyword.to_lowercase();
+    let hit = haystack.find(&needle)?;
+    let hit_end = hit + needle.len();
+
+    let chars: Vec<(usize, char)> = content.char_indices().collect();
+    let total = chars.len();
+    let hit_char_start = chars.iter().position(|(byte, _)| *byte >= hit)?;
+    let hit_char_end = chars
+        .iter()
+        .position(|(byte, _)| *byte >= hit_end)
+        .unwrap_or(total);
+
+    let start = hit_char_start.saturating_sub(SNIPPET_RADIUS_CHARS);
+    let end = (hit_char_end + SNIPPET_RADIUS_CHARS).min(total);
+
+    let mut snippet: String = chars[start..end].iter().map(|(_, ch)| *ch).collect();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if end < total {
+        snippet.push('…');
+    }
+
+    Some(snippet)
 }
 
 /// 单条查询命令：监听到 `clipboard://updated` 后前端按 id 拉单条，
@@ -571,7 +992,7 @@ pub async fn get_clipboard_item(
         let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
         attach_image_thumbnail_path(&image_store, item).await?;
         attach_source_app_icon_path(&app_icon_store, item);
-        attach_file_entries(&pool, &file_icon_store, item, file_entry_limit).await?;
+        attach_file_entries(&app, &pool, &file_icon_store, item, file_entry_limit).await?;
         attach_color_preview(item);
         attach_display_created_at(item, &Local::now());
         redact_sensitive_list_item(item, redact_sensitive);
@@ -634,6 +1055,7 @@ fn build_clipboard_app_view(store: &AppIconStore, app: ClipboardApp) -> Clipboar
         .and_then(|name| store.icon_path(name).to_str().map(str::to_owned));
 
     ClipboardAppView {
+        filter_id: crate::db::apps::packaged_filter_id(&app.id),
         id: app.id,
         name: app.name,
         icon_file: app.icon_file,
@@ -652,23 +1074,40 @@ fn attach_color_preview(item: &mut ClipboardItem) {
     }
 
     let source = item.summary.as_deref().unwrap_or(&item.content);
-    item.color_preview = sanitize_css_color(source);
+    item.color_preview = sanitize_css_color(source).or_else(|| {
+        crate::clipboard::parse_color(source)
+            .ok()
+            .map(|rgb| rgb.to_rgb_string())
+    });
 }
 
 /// 按当前设置对敏感文本列表项返回脱敏摘要，避免前端列表暴露完整凭据。
 fn redact_sensitive_list_item(item: &mut ClipboardItem, redact_sensitive: bool) {
-    if !redact_sensitive || !item.is_sensitive || item.kind != ClipboardKind::Text {
+    if !redact_sensitive || !item.is_sensitive {
         return;
     }
 
-    if let Some(summary) = item.summary.as_mut() {
-        *summary = mask_sensitive_text(summary);
+    match item.kind {
+        // 文本类：遮罩摘要（列表正文本就以 summary 渲染）。
+        ClipboardKind::Text => {
+            if let Some(summary) = item.summary.as_mut() {
+                *summary = mask_sensitive_text(summary);
+            }
+            item.color_preview = None;
+        }
+        // 图片类：遮罩 OCR 摘要（searchText 直接渲染在卡片上）。
+        ClipboardKind::Image => {
+            if let Some(search_text) = item.search_text.as_mut() {
+                *search_text = mask_sensitive_text(search_text);
+            }
+        }
+        // 文件类列表不展示敏感正文，无需处理。
+        ClipboardKind::Files => {}
     }
-    item.color_preview = None;
 }
 
 /// 生成敏感文本遮罩：每行保留头尾少量字符，中间以星号替换。
-fn mask_sensitive_text(text: &str) -> String {
+pub(crate) fn mask_sensitive_text(text: &str) -> String {
     text.split('\n')
         .map(mask_sensitive_line)
         .collect::<Vec<_>>()
@@ -758,8 +1197,18 @@ fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
     }
 
     match item.sub_kind {
-        Some(ClipboardSubKind::Url) => actions.push(ClipboardAction::OpenLink),
+        Some(ClipboardSubKind::Url) => {
+            actions.push(ClipboardAction::OpenLink);
+            actions.push(ClipboardAction::CleanLink);
+        }
         Some(ClipboardSubKind::Email) => actions.push(ClipboardAction::SendEmail),
+        Some(ClipboardSubKind::Color) => {
+            actions.push(ClipboardAction::PasteColorHex);
+            actions.push(ClipboardAction::PasteColorRgb);
+            actions.push(ClipboardAction::PasteColorCmyk);
+        }
+        #[cfg(target_os = "windows")]
+        Some(ClipboardSubKind::Command) => actions.push(ClipboardAction::RunCommand),
         _ => {}
     }
 
@@ -772,9 +1221,13 @@ fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
         actions.push(ClipboardAction::RevealInExplorer);
     }
 
+    if item.kind == ClipboardKind::Text {
+        actions.push(ClipboardAction::EditContent);
+    }
     actions.push(ClipboardAction::ToggleFavorite);
     actions.push(ClipboardAction::TogglePinned);
     actions.push(ClipboardAction::EditNote);
+    actions.push(ClipboardAction::EditExpiry);
     actions.push(ClipboardAction::Delete);
 
     actions
@@ -784,30 +1237,27 @@ fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
 fn default_saved_image_file_name(item: &ClipboardItem) -> String {
     let local = item.created_at.with_timezone(&Local);
 
-    format!("EcoPaste-image-{}.png", local.format("%Y%m%d-%H%M%S"))
+    format!("EcoPasteSuper-image-{}.png", local.format("%Y%m%d-%H%M%S"))
 }
 
-/// 保存文件对话框会短暂转移焦点；期间暂停剪贴板窗口失焦/外部点击自动隐藏。
-struct ClipboardAutoHideSuspendGuard;
-
-impl ClipboardAutoHideSuspendGuard {
-    fn new() -> Self {
-        window::set_clipboard_window_auto_hide_suspended(true);
-
-        Self
+/// 配置可随备份迁移，使用时验证目录，失效后让用户继续选择保存位置。
+fn resolve_image_save_directory(
+    configured: &str,
+    download_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let directory = Path::new(configured);
+    if directory.is_absolute() && directory.is_dir() {
+        return Some(directory.to_path_buf());
     }
-}
 
-impl Drop for ClipboardAutoHideSuspendGuard {
-    fn drop(&mut self) {
-        window::set_clipboard_window_auto_hide_suspended(false);
-    }
+    download_dir()
 }
 
 /// 为 files 条目按设置组装前若干项 [`FileEntry`]：
 /// 路径 / 文件名 / 目录标记 / 图片标记 / icon 绝对路径，前端直接渲染。
 /// 非 files 条目或无路径时保持 `file_entries = None`。
 async fn attach_file_entries(
+    app: &AppHandle,
     pool: &SqlitePool,
     store: &FileIconStore,
     item: &mut ClipboardItem,
@@ -837,7 +1287,8 @@ async fn attach_file_entries(
     let mut entries = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let (icon_path, exists) =
-            resolve_file_icon_path(pool, store, path, item.file_types.as_deref(), index).await?;
+            resolve_file_icon_path(app, pool, store, path, item.file_types.as_deref(), index)
+                .await?;
         let is_dir = types.get(index).copied() == Some("d");
         let name = std::path::Path::new(path)
             .file_name()
@@ -868,6 +1319,7 @@ async fn attach_file_entries(
 
 /// 将完整 `ClipboardItem` 转为预览窗口的轻量数据模型。
 async fn build_clipboard_preview_payload(
+    app: &AppHandle,
     pool: &SqlitePool,
     image_store: &ImageStore,
     file_icon_store: &FileIconStore,
@@ -892,7 +1344,7 @@ async fn build_clipboard_preview_payload(
         }
         ClipboardKind::Files => {
             total_files = count_file_paths(&item.content);
-            files = build_preview_file_entries(pool, file_icon_store, &item).await?;
+            files = build_preview_file_entries(app, pool, file_icon_store, &item).await?;
         }
     }
     let preview_sub_kind = preview_sub_kind(&item, redact_sensitive);
@@ -916,6 +1368,7 @@ async fn build_clipboard_preview_payload(
 
 /// 解析 files 类型记录中的路径列表，最多返回前 64 项以控制 IPC 与 icon 抽取成本。
 async fn build_preview_file_entries(
+    app: &AppHandle,
     pool: &SqlitePool,
     store: &FileIconStore,
     item: &ClipboardItem,
@@ -930,7 +1383,8 @@ async fn build_preview_file_entries(
     let mut entries = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let (icon_path, exists) =
-            resolve_file_icon_path(pool, store, path, item.file_types.as_deref(), index).await?;
+            resolve_file_icon_path(app, pool, store, path, item.file_types.as_deref(), index)
+                .await?;
         let path_obj = Path::new(path);
         let is_dir = resolve_preview_file_is_dir(path_obj, item.file_types.as_deref(), index);
         let is_image = !is_dir && is_image_path(path);
@@ -1015,6 +1469,7 @@ fn is_image_path(path: &str) -> bool {
 /// 解析文件 icon 路径：优先命中缓存，未命中时在路径存在的前提下抽取并落盘缓存。
 /// 返回 `(icon_path, exists)`，其中 `icon_path` 可能为 `None`（抽取失败或已删除且无缓存）。
 async fn resolve_file_icon_path(
+    _app: &AppHandle,
     pool: &SqlitePool,
     file_icon_store: &FileIconStore,
     path: &str,
@@ -1023,11 +1478,7 @@ async fn resolve_file_icon_path(
 ) -> Result<(Option<String>, bool)> {
     let path_obj = Path::new(path);
     let exists = path_obj.exists();
-    let platform = if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else {
-        Platform::Windows
-    };
+    let platform = Platform::current();
 
     let is_directory = file_types
         .and_then(|types| types.split(',').nth(index))
@@ -1054,6 +1505,17 @@ async fn resolve_file_icon_path(
     }
 
     let path_for_extract = path_obj.to_path_buf();
+    // Linux resolves the GTK icon theme on the UI thread.
+    #[cfg(target_os = "linux")]
+    let png_bytes = {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        _app.run_on_main_thread(move || {
+            let _ = send.send(crate::clipboard::icon_png(&path_for_extract, None));
+        })
+        .map_err(anyhow::Error::from)?;
+        receive.await.map_err(anyhow::Error::from)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let png_bytes = tauri::async_runtime::spawn_blocking(move || {
         crate::clipboard::icon_png(&path_for_extract, None)
     })
@@ -1087,11 +1549,15 @@ pub async fn list_all_apps(
     app_icon_store: State<'_, AppIconStore>,
     db: State<'_, DatabaseState>,
     registry: State<'_, AppsRegistry>,
+    group_package_versions: Option<bool>,
 ) -> Result<Vec<ClipboardAppView>> {
     let pool = db.pool().await;
     let running_apps = refresh_running_apps(registry.inner().clone()).await?;
     let known_apps = crate::db::apps::list_all_apps(&pool).await?;
     let mut apps = merge_clipboard_apps(known_apps, running_apps);
+    if group_package_versions == Some(true) {
+        apps = group_apps_for_history_filter(apps);
+    }
 
     sort_clipboard_apps(&mut apps);
     Ok(apps
@@ -1141,6 +1607,35 @@ fn merge_clipboard_apps(
     }
 
     merged.into_values().collect()
+}
+
+/// 历史筛选按包系列和包内程序归并。优先使用最近记录的名称，缺图标时沿用旧版图标。
+fn group_apps_for_history_filter(mut apps: Vec<ClipboardApp>) -> Vec<ClipboardApp> {
+    apps.sort_unstable_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let mut grouped = HashMap::<String, ClipboardApp>::with_capacity(apps.len());
+    for mut app in apps {
+        if app.platform == Platform::Windows {
+            if let Some(filter_id) = crate::db::apps::packaged_filter_id(&app.id) {
+                app.id = filter_id;
+            }
+        }
+        match grouped.entry(app.id.clone()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(app);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if entry.get().icon_file.is_none() {
+                    entry.get_mut().icon_file = app.icon_file;
+                }
+            }
+        }
+    }
+    grouped.into_values().collect()
 }
 
 /// 按名称和 id 稳定排序来源应用列表。
@@ -1233,6 +1728,7 @@ pub async fn create_clipboard_group(
         name,
         icon,
         is_hidden: input.is_hidden,
+        retention_days: input.retention_days,
         sort_order: crate::db::groups::next_group_sort_order(&pool).await?,
         created_at: now,
         updated_at: now,
@@ -1256,7 +1752,15 @@ pub async fn update_clipboard_group(
     let name = normalize_group_name(&input.name)?;
     let icon = normalize_group_icon(&input.icon)?;
 
-    crate::db::groups::update_group(&pool, &id, &name, &icon, input.is_hidden).await?;
+    crate::db::groups::update_group(
+        &pool,
+        &id,
+        &name,
+        &icon,
+        input.is_hidden,
+        input.retention_days,
+    )
+    .await?;
     emit_clipboard_groups_updated(&app);
 
     Ok(())
@@ -1322,11 +1826,16 @@ pub async fn import_clipboard_group_svg(path: String) -> Result<String> {
 /// 失败时前端按需回滚 / 重拉单条。
 #[tauri::command]
 pub async fn toggle_clipboard_item_favorite(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<bool> {
     let pool = db.pool().await;
-    crate::db::items::toggle_item_favorite(&pool, &id).await
+    let favorite = crate::db::items::toggle_item_favorite(&pool, &id).await?;
+    if favorite {
+        crate::device_transfer::queue(&app, crate::device_transfer::Trigger::Favorite, [id]);
+    }
+    Ok(favorite)
 }
 
 /// 翻转置顶状态（薄封装）。不更新 `updated_at`，避免污染最近使用排序。
@@ -1346,14 +1855,115 @@ pub async fn delete_clipboard_item(
     db: State<'_, DatabaseState>,
     store: State<'_, ImageStore>,
     id: String,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let pool = db.pool().await;
-    if let Some(file_name) = crate::db::items::delete_item(&pool, &id).await? {
-        if let Err(err) = store.remove(&file_name) {
-            log::warn!("remove deleted image {file_name} failed: {err}");
+
+    crate::db::recycle::delete_with_undo(&pool, &store, &id).await
+}
+
+/// 批量删除记录（多选）。目标来源：显式 ID 集合，或「全选筛选结果」的选择会话
+/// （可带少量排除）。保护条件写进最终 DELETE（后端按设置二次校验），逐批事务
+/// 提交；中途失败返回部分成功与剩余集合，前端以剩余 ID 重试且不重复已成功批次。
+/// 图片记录连带删除落盘文件，删文件失败仅记日志。不广播事件，前端按结果刷新。
+#[tauri::command]
+pub async fn delete_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    input: crate::db::operations::BatchOperationInput,
+) -> Result<crate::db::operations::BatchOperationResult> {
+    let settings = app
+        .state::<crate::settings::SettingsStore>()
+        .snapshot()
+        .clipboard
+        .content;
+    let guard = crate::db::items::BatchDeleteGuard {
+        allow_delete_favorites: settings.delete_favorite_items,
+        allow_delete_pinned: settings.delete_pinned_items,
+    };
+
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    let ids = crate::db::operations::resolve_operation_ids(&pool, &data_root, &input).await?;
+    // 显式 ID 与选择会话删除都登记逐条墓碑（选择集合是冻结快照，不适合谓词重放）。
+    let session_id = input.selection_session_id.as_deref();
+    crate::db::operations::delete_recoverably(&pool, &store, &ids, &guard, session_id).await
+}
+
+/// 创建「全选筛选结果」的选择会话：完整集合冻结在后端（有界），前端只取
+/// 会话标识与计数（N07）；`query_version` 由前端生成并回显，用于丢弃过期响应（N06）。
+#[tauri::command]
+pub async fn prepare_clipboard_selection(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    query: ClipboardItemQuery,
+    query_version: String,
+) -> Result<crate::db::operations::SelectionSnapshot> {
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    crate::db::operations::create_selection_session(&pool, &data_root, &query, &query_version).await
+}
+
+/// 批量设置收藏 / 取消收藏（多选）。目标来源与删除一致（显式 ID 或选择会话），
+/// 后端内部分批执行。元数据变更不刷新 `updated_at`，返回受影响行数。
+#[tauri::command]
+pub async fn set_clipboard_items_favorite(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    input: crate::db::operations::BatchOperationInput,
+    favorite: bool,
+) -> Result<u64> {
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    let ids = crate::db::operations::resolve_operation_ids(&pool, &data_root, &input).await?;
+
+    let mut affected = 0;
+    for chunk in ids.chunks(crate::db::operations::OPERATION_BATCH_SIZE) {
+        let changed = crate::db::items::set_items_favorite(&pool, chunk, favorite).await?;
+        affected += changed.len() as u64;
+        if favorite {
+            crate::device_transfer::queue(&app, crate::device_transfer::Trigger::Favorite, changed);
         }
     }
-    Ok(())
+    Ok(affected)
+}
+
+/// 批量移动分组（多选）；`group_id = None` 表示移出分组。目标来源与删除一致
+/// （显式 ID 或选择会话），后端内部分批执行。返回受影响行数。
+#[tauri::command]
+pub async fn set_clipboard_items_group(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    input: crate::db::operations::BatchOperationInput,
+    group_id: Option<String>,
+) -> Result<u64> {
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    if let Some(group_id) = group_id.as_deref() {
+        let exists = crate::db::groups::list_groups(&pool)
+            .await?
+            .iter()
+            .any(|group| group.id == group_id);
+        if !exists {
+            return Err(AppError::Clipboard("分组不存在".to_owned()));
+        }
+    }
+
+    let ids = crate::db::operations::resolve_operation_ids(&pool, &data_root, &input).await?;
+
+    let mut affected = 0;
+    for chunk in ids.chunks(crate::db::operations::OPERATION_BATCH_SIZE) {
+        affected += crate::db::items::set_items_group(&pool, chunk, group_id.as_deref()).await?;
+    }
+    Ok(affected)
 }
 
 /// 清空全部历史记录，并删除对应图片资源。完成后广播列表刷新事件。
@@ -1367,6 +1977,11 @@ pub async fn clear_clipboard_items(
 ) -> Result<u64> {
     let pool = db.pool().await;
     let outcome = clear_items(&pool, delete_favorites, delete_pinned).await?;
+
+    // 彻底清空连回收站一并清空（敏感清除绕过恢复,F04）。
+    if let Err(err) = crate::db::recycle::purge_recycle(&pool, &store).await {
+        log::warn!("purge recycle bin after clear failed: {err}");
+    }
 
     for file_name in &outcome.image_files {
         if let Err(err) = store.remove(file_name) {
@@ -1426,7 +2041,13 @@ pub async fn update_clipboard_item_note(
             .map(|s| s.snapshot().clipboard.content.auto_favorite)
             .unwrap_or(false);
         if auto_favorite {
-            crate::db::items::mark_item_favorite(&pool, &id).await?;
+            if crate::db::items::mark_item_favorite(&pool, &id).await? {
+                crate::device_transfer::queue(
+                    &app,
+                    crate::device_transfer::Trigger::Favorite,
+                    [id.clone()],
+                );
+            }
             auto_favorited = true;
         }
     }
@@ -1490,6 +2111,48 @@ pub async fn open_clipboard_item_link(
         .map_err(|err| AppError::Clipboard(err.to_string()))
 }
 
+/// E06 链接清理视图：原文 + 清理结果（前端预览弹窗直接渲染）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanLinkItemView {
+    pub original_url: String,
+    pub cleaned_url: String,
+    pub removed_params: Vec<String>,
+    pub skipped_by_signature: bool,
+}
+
+/// 按条目 id 清理链接跟踪参数（E06 菜单入口）：服务端取完整 URL
+/// （列表视图的 text 条目 `content` 为空，不能由前端传入），纯字符串处理。
+#[tauri::command]
+pub async fn clean_clipboard_item_link(
+    db: State<'_, DatabaseState>,
+    id: String,
+) -> Result<CleanLinkItemView> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
+    if item.sub_kind != Some(ClipboardSubKind::Url) {
+        return Err(AppError::Clipboard(
+            "仅链接类型的记录支持清理跟踪参数".to_owned(),
+        ));
+    }
+
+    let original_url = item.content.trim().to_owned();
+    let result = crate::commands::clean_link_params(crate::commands::CleanLinkInput {
+        url: original_url.clone(),
+        domain_exceptions: Vec::new(),
+        force: false,
+    })?;
+
+    Ok(CleanLinkItemView {
+        original_url,
+        cleaned_url: result.cleaned_url,
+        removed_params: result.removed_params,
+        skipped_by_signature: result.skipped_by_signature,
+    })
+}
+
 /// 在系统文件管理器中显示条目对应文件：files 类取第一条路径，text 类（subKind=path）按 trim 后的字面量。
 #[tauri::command]
 pub async fn reveal_clipboard_item(
@@ -1539,12 +2202,280 @@ fn validate_image_file_name(file_name: &str) -> Result<()> {
     Ok(())
 }
 
+/// 收藏手动排序：按前端给出的完整顺序重排 favorite_order（1024 步长，越前越大）。
+/// 只更新确实收藏的条目；单事务批量提交，失败整体回滚。
+#[tauri::command]
+pub async fn update_clipboard_favorite_order(
+    db: State<'_, DatabaseState>,
+    ordered_ids: Vec<String>,
+) -> Result<()> {
+    let pool = db.pool().await;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| AppError::Other(anyhow::anyhow!("{err}")))?;
+
+    let total = ordered_ids.len() as i64;
+    for (index, id) in ordered_ids.iter().enumerate() {
+        let order = (total - index as i64) * 1024;
+
+        sqlx::query(
+            "UPDATE clipboard_items SET favorite_order = ? WHERE id = ? AND is_favorite = 1",
+        )
+        .bind(order)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Other(anyhow::anyhow!("{err}")))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|err| AppError::Other(anyhow::anyhow!("{err}")))?;
+    Ok(())
+}
+
+/// 读取编辑需要的完整纯文本。保留换行和空白，且避免把脱敏内容当作原文编辑。
+#[tauri::command]
+pub async fn get_clipboard_editable_text(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    id: String,
+) -> Result<Option<String>> {
+    let pool = db.pool().await;
+    let item = find_item_by_id(&pool, &id).await?;
+    let Some(item) = item.filter(|item| item.kind == ClipboardKind::Text) else {
+        return Ok(None);
+    };
+
+    if item.is_sensitive
+        && app
+            .state::<SettingsStore>()
+            .snapshot()
+            .clipboard
+            .sensitive
+            .redact_secrets
+    {
+        let language = crate::i18n::current_language(&app);
+        let key = crate::i18n::keys::CommandKey::EditSensitiveTextHidden;
+        return Err(AppError::Clipboard(
+            crate::i18n::commands::label(language, key).to_owned(),
+        ));
+    }
+
+    Ok(Some(preview_text(&item, false)))
+}
+
+/// 「编辑内容」：更新条目文本与可选的子类型 / 代码语言，返回更新后的完整条目。
+/// `sub_kind` / `code_language` 传 None 表示保持原值；空串归一化为 NULL。
+#[tauri::command]
+pub async fn update_clipboard_item_content(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    id: String,
+    content: String,
+    sub_kind: Option<String>,
+    code_language: Option<String>,
+) -> Result<ClipboardItem> {
+    let pool = db.pool().await;
+
+    let next_sub_kind = match sub_kind.as_deref() {
+        None => None,
+        Some("") => None,
+        Some(raw) => Some(
+            serde_json::from_value::<ClipboardSubKind>(serde_json::Value::String(raw.to_owned()))
+                .map_err(|_| AppError::Clipboard(format!("unknown sub kind: {raw}")))?,
+        ),
+    };
+
+    let next_language = code_language
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+
+    // 子类型切到非 code 时清掉语言标识，避免残留脏数据。
+    let next_language = if next_sub_kind != Some(ClipboardSubKind::Code) {
+        None
+    } else {
+        next_language
+    };
+
+    let updated = crate::db::items::update_item_content(
+        &pool,
+        &id,
+        &content,
+        next_sub_kind,
+        next_language.as_deref(),
+    )
+    .await?;
+
+    if updated {
+        if let Some(mut item) = find_item_by_id(&pool, &id).await? {
+            // 前端整条替换本地镜像，补齐侧栏和右键菜单动作。
+            item.available_actions = compute_available_actions(&item);
+            return Ok(item);
+        }
+    }
+
+    let language = crate::i18n::current_language(&app);
+    let key = crate::i18n::keys::CommandKey::EditTextUnavailable;
+    Err(AppError::Clipboard(
+        crate::i18n::commands::label(language, key).to_owned(),
+    ))
+}
+
+/// 存储统计大盘：按类型聚合条数与体积。`favorites_only` 限定收藏范围；
+/// `range` 由 Rust 解析为本地日历边界（今天/本周/本月）或滚动窗口（最近 N 天）的
+/// UTC 左闭右开区间，展示口径与清理口径共用同一解析。
+#[tauri::command]
+pub async fn get_storage_type_stats(
+    db: State<'_, DatabaseState>,
+    favorites_only: bool,
+    range: crate::db::items::StatsTimeRange,
+) -> Result<Vec<crate::db::items::TypeStatRow>> {
+    let pool = db.pool().await;
+    let window = crate::db::items::resolve_stats_window(&range, chrono::Local::now())?;
+    crate::db::items::stats_by_type(&pool, favorites_only, window).await
+}
+
+/// 清理预览：按「类型 + 时间范围 + 收藏范围 + 保护策略」创建有限期的预览会话，
+/// 候选集合连同指纹冻结在后端；返回会话标识、条数、体积、被保护数与过期时间。
+/// 确认执行只凭会话标识，预览之后新增 / 导入的记录不会进入删除集合（N01/N02）。
+#[tauri::command]
+pub async fn preview_clipboard_cleanup_by_types(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    filter: crate::db::operations::TypeCleanupFilter,
+) -> Result<crate::db::operations::CleanupPreview> {
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    crate::db::operations::create_cleanup_session(&pool, &data_root, &filter).await
+}
+
+/// 执行确认清理：只处理预览会话冻结的目标；正文 / 分组变化要求重新预览，
+/// 不存在与刚受保护的记录跳过。图片资源由后端清理；完成后广播列表刷新。
+#[tauri::command]
+pub async fn delete_clipboard_items_by_types(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+    session_id: String,
+) -> Result<crate::db::operations::BatchOperationResult> {
+    let data_root = crate::core::paths::app_data_dir(&app)?
+        .to_string_lossy()
+        .into_owned();
+    let pool = db.pool().await;
+    let (result, image_files) =
+        crate::db::operations::execute_cleanup_session(&pool, &data_root, &session_id).await?;
+
+    for file_name in &image_files {
+        if let Err(err) = store.remove(file_name) {
+            log::warn!("remove cleared image {file_name} failed: {err}");
+        }
+    }
+
+    if let Err(err) = app.emit(
+        CLIPBOARD_UPDATED_EVENT,
+        serde_json::json!({
+            "cleanup": result.succeeded_count,
+        }),
+    ) {
+        log::warn!("emit {CLIPBOARD_UPDATED_EVENT} after type cleanup failed: {err}");
+    }
+
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::items::content_hash;
     use crate::db::models::Platform;
     use chrono::Utc;
+
+    /// URL 条目额外提供「清理链接跟踪参数」（E06），且紧跟「打开链接」之后。
+    #[test]
+    fn url_items_expose_clean_link_after_open_link() {
+        let item = text_item(Some(ClipboardSubKind::Url), false);
+        let actions = compute_available_actions(&item);
+
+        let open = actions
+            .iter()
+            .position(|a| *a == ClipboardAction::OpenLink)
+            .expect("open link action");
+        let clean = actions
+            .iter()
+            .position(|a| *a == ClipboardAction::CleanLink)
+            .expect("clean link action");
+        assert_eq!(clean, open + 1);
+
+        // 非 URL 文本条目不提供清理入口。
+        let plain = text_item(None, false);
+        assert!(!compute_available_actions(&plain).contains(&ClipboardAction::CleanLink));
+    }
+
+    /// P04：命中片段取首个命中前后窗口，截断处带省略号；无字面命中返回 None。
+    #[test]
+    fn match_snippet_windows_around_first_hit() {
+        let content = format!(
+            "{}目标关键词在中部{}",
+            "前部填充".repeat(30),
+            "后部填充".repeat(30)
+        );
+        let snippet = build_match_snippet(&content, "关键词").unwrap();
+        assert!(
+            snippet.starts_with('…') && snippet.ends_with('…'),
+            "{snippet}"
+        );
+        assert!(snippet.contains("关键词"));
+
+        // 命中在开头时不加前侧省略号；短文本整体在窗口内也不加尾省略号。
+        let head = build_match_snippet("命中开头的内容", "命中").unwrap();
+        assert!(!head.starts_with('…') && !head.ends_with('…'));
+
+        // 大小写不敏感。
+        assert!(build_match_snippet("Hello WORLD", "world").is_some());
+        // 无字面命中（如拼音命中）返回 None。
+        assert_eq!(build_match_snippet("南京长江", "nanjing"), None);
+        // 多字节字符不切断。
+        let cjk = build_match_snippet("中文字符串的中部命中测试", "中部命中").unwrap();
+        assert!(cjk.contains("中部命中"));
+    }
+
+    #[test]
+    fn history_filter_groups_versions_without_merging_a_same_named_portable_app() {
+        let old_time = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let new_time = DateTime::from_timestamp(1_700_000_100, 0).unwrap();
+        let old = ClipboardApp {
+            id: r"C:\WindowsApps\Example.Chat_1.0.0.0_x64__123456789abcd\Chat.exe".to_owned(),
+            name: "Chat".to_owned(),
+            icon_file: Some("old.png".to_owned()),
+            platform: Platform::Windows,
+            created_at: old_time,
+            updated_at: old_time,
+        };
+        let current = ClipboardApp {
+            id: r"C:\WindowsApps\Example.Chat_2.0.0.0_x64__123456789abcd\Chat.exe".to_owned(),
+            icon_file: None,
+            updated_at: new_time,
+            ..old.clone()
+        };
+        let portable = ClipboardApp {
+            id: r"C:\Tools\Chat.exe".to_owned(),
+            ..old.clone()
+        };
+        let grouped = group_apps_for_history_filter(vec![old, current, portable.clone()]);
+
+        assert_eq!(grouped.len(), 2);
+        assert!(grouped.iter().any(|app| app.id == portable.id));
+        let packaged = grouped
+            .iter()
+            .find(|app| app.id == "windows-package:example.chat_123456789abcd/chat.exe")
+            .unwrap();
+        assert_eq!(packaged.updated_at, new_time);
+        assert_eq!(packaged.icon_file.as_deref(), Some("old.png"));
+    }
 
     fn text_item(sub_kind: Option<ClipboardSubKind>, is_sensitive: bool) -> ClipboardItem {
         let content = "<b>secret</b>".to_owned();
@@ -1553,6 +2484,7 @@ mod tests {
             id: "item".to_owned(),
             kind: ClipboardKind::Text,
             sub_kind,
+            code_language: None,
             group_id: None,
             source_app_id: None,
             content_hash: content_hash(ClipboardKind::Text, &content),
@@ -1564,6 +2496,7 @@ mod tests {
             width: None,
             height: None,
             use_count: 1,
+            favorite_order: None,
             is_favorite: false,
             is_pinned: false,
             is_sensitive,
@@ -1571,6 +2504,8 @@ mod tests {
             note: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            sync_rev: None,
+            expires_at: None,
             source_app_name: None,
             source_app_icon_file: None,
             source_app_icon_path: None,
@@ -1591,6 +2526,18 @@ mod tests {
         item.content_hash = content_hash(ClipboardKind::Image, &content);
         item.content = content;
         item
+    }
+
+    #[test]
+    fn copy_only_hides_when_enabled_and_window_is_unpinned() {
+        for (setting, pinned, hidden) in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            assert_eq!(should_hide_after_copy(setting, pinned), hidden);
+        }
     }
 
     #[test]
@@ -1777,6 +2724,31 @@ mod tests {
     }
 
     #[test]
+    fn image_save_directory_accepts_existing_absolute_directories_and_falls_back() {
+        let root = crate::db::test_support::TempDbDir::new("image-save");
+        let directory = root.path().to_str().unwrap();
+        let fallback = root.path().join("Downloads");
+        let file = root.path().join("picture.png");
+        std::fs::write(&file, b"fixture").unwrap();
+
+        assert_eq!(
+            resolve_image_save_directory(directory, || panic!("unexpected fallback")),
+            Some(root.path().to_path_buf())
+        );
+        for invalid in [
+            "",
+            "assets",
+            file.to_str().unwrap(),
+            fallback.to_str().unwrap(),
+        ] {
+            assert_eq!(
+                resolve_image_save_directory(invalid, || Some(fallback.clone())),
+                Some(fallback.clone())
+            );
+        }
+    }
+
+    #[test]
     fn text_actions_do_not_include_save_image() {
         let actions = compute_available_actions(&text_item(None, false));
 
@@ -1806,4 +2778,46 @@ mod tests {
             );
         }
     }
+}
+
+/// 为单条记录设置 / 取消到期（F07）；到期由 Rust 调度删除。
+#[tauri::command]
+pub async fn set_clipboard_item_expiry(
+    db: State<'_, DatabaseState>,
+    id: String,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<()> {
+    let pool = db.pool().await;
+    if expires_at.is_some_and(|deadline| deadline <= Utc::now()) {
+        return Err(AppError::Clipboard("到期时间必须晚于当前时间".to_owned()));
+    }
+    crate::db::recycle::set_item_expiry(&pool, &id, expires_at).await
+}
+
+/// 处理全部已到期条目（启动 / 调度调用；命令暴露给前端手动触发检查）。
+#[tauri::command]
+pub async fn process_expired_clipboard_items(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    store: State<'_, ImageStore>,
+) -> Result<crate::db::recycle::ExpiryOutcome> {
+    let pool = db.pool().await;
+    let outcome = crate::db::recycle::process_expired(&pool).await?;
+
+    for file_name in &outcome.image_files {
+        if let Err(err) = store.remove(file_name) {
+            log::warn!("remove expired image {file_name} failed: {err}");
+        }
+    }
+
+    if outcome.removed > 0 {
+        if let Err(err) = app.emit(
+            CLIPBOARD_UPDATED_EVENT,
+            serde_json::json!({ "cleanup": outcome.removed }),
+        ) {
+            log::warn!("emit after expiry failed: {err}");
+        }
+    }
+
+    Ok(outcome)
 }

@@ -3,9 +3,12 @@
     "add": "Add",
     "cancel": "Cancel",
     "clear": "Clear",
+    "close": "Close",
+    "confirm": "Confirm",
     "delete": "Delete",
     "open": "Open",
     "reset": "Reset",
+    "retry": "Retry",
     "save": "Save"
   },
   "app": {

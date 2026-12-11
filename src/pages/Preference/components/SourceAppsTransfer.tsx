@@ -53,20 +53,8 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
   const [adding, setAdding] = useState(false);
 
   const dataSource = useMemo(() => {
-    return buildTransferItems(sourceApps.apps);
-  }, [sourceApps.apps]);
-
-  const targetKeys = useMemo(() => {
-    const knownKeys = new Set(
-      dataSource.map((item) => {
-        return item.key;
-      }),
-    );
-
-    return excludedAppIds.filter((id) => {
-      return knownKeys.has(id);
-    });
-  }, [dataSource, excludedAppIds]);
+    return buildTransferItems(sourceApps.apps, excludedAppIds);
+  }, [sourceApps.apps, excludedAppIds]);
 
   /**
    * 手动添加一个来源应用，成功后直接加入已忽略列表。
@@ -92,7 +80,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
       mergeSourceApp(added);
       await onChange(
         excludedAppsSetting,
-        mergeExcludedAppIds(excludedAppIds, added.id),
+        mergeExcludedAppIds(excludedAppIds, added.filterId ?? added.id),
       );
     } catch (error) {
       log.warn("add source app failed", error);
@@ -121,12 +109,19 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
     const removedIds = diffRemovedIds(excludedAppIds, nextExcludedAppIds);
     if (removedIds.length === 0) return;
 
-    const deletedIds = await deleteUnreferencedClipboardApps(removedIds);
+    const rawIds = sourceApps.apps
+      .filter((app) => {
+        return removedIds.includes(app.filterId ?? app.id);
+      })
+      .map((app) => {
+        return app.id;
+      });
+    const deletedIds = await deleteUnreferencedClipboardApps(rawIds);
     removeSourceApps(deletedIds);
   };
 
   const sourceCountLabel = formatCountLabel(t, dataSource.length);
-  const targetCountLabel = formatCountLabel(t, targetKeys.length);
+  const targetCountLabel = formatCountLabel(t, excludedAppIds.length);
   const sourceTitle = (
     <div className="flex min-w-0 items-center justify-between gap-2">
       <span className="flex min-w-0 items-center gap-1">
@@ -199,7 +194,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
         render={renderTransferItem}
         showSearch
         showSelectAll={false}
-        targetKeys={targetKeys}
+        targetKeys={excludedAppIds}
         titles={[sourceTitle, targetTitle]}
       />
     </div>
@@ -213,20 +208,25 @@ export default SourceAppsTransfer;
  */
 function buildTransferItems(
   apps: ReadonlyArray<ClipboardApp>,
+  excludedIds: readonly string[],
 ): SourceAppTransferItem[] {
-  const items = new Map(
-    apps.map((app) => {
-      return [
-        app.id,
-        {
-          description: app.id,
-          iconPath: app.iconPath,
-          key: app.id,
-          title: app.name,
-        },
-      ];
-    }),
-  );
+  const items = new Map<string, SourceAppTransferItem>();
+  for (const app of apps) {
+    const key = app.filterId ?? app.id;
+    if (!items.has(key) || (!items.get(key)?.iconPath && app.iconPath)) {
+      items.set(key, {
+        description: key,
+        iconPath: app.iconPath,
+        key,
+        title: app.name,
+      });
+    }
+  }
+  for (const key of excludedIds) {
+    if (!items.has(key)) {
+      items.set(key, { description: key, iconPath: null, key, title: key });
+    }
+  }
 
   return Array.from(items.values()).sort((left, right) => {
     return left.title
@@ -269,11 +269,12 @@ function filterTransferItem(inputValue: string, item: SourceAppTransferItem) {
 
 /**
  * 渲染应用条目，只展示对用户可识别的应用名。
+ * 同名应用（多个 ChatGPT、多份 EcoPasteSuper 构建）只能靠路径区分，路径放在悬停提示里。
  */
 function renderTransferItem(item: SourceAppTransferItem) {
   return {
     label: (
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2" title={item.description}>
         <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-1.5 bg-ant-fill-quaternary text-ant-secondary">
           {item.iconPath ? (
             <AssetImage

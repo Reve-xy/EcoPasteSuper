@@ -1,7 +1,6 @@
 //! 系统级剪贴板预览窗口骨架。
 //!
-//! 预览窗口是透明的 full-screen overlay：Rust 负责按需建窗、复用窗口、
-//! 收集坐标上下文并广播，前端在该窗口内渲染预览内容与连接曲线。
+//! Rust 提供显示器坐标中的卡片和连线布局。Windows 的透明窗口只覆盖两者的绘制区域。
 //! 窗口接入生命周期管理（`DestroyWhenIdle`）：隐藏空闲后销毁 WebView 释放内存，
 //! 仅在预览请求到达时按需建窗，不随剪贴板窗口显示预热。
 
@@ -14,11 +13,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalRect, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::core::Result;
+#[cfg(any(not(target_os = "windows"), test))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
 
@@ -29,7 +29,8 @@ use tauri_nspanel::{tauri_panel, ManagerExt, PanelLevel, WebviewWindowExt};
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetWindowPos, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW,
 };
 
 const PREVIEW_UPDATED_EVENT: &str = "preview://updated";
@@ -111,6 +112,7 @@ pub enum PreviewPlacement {
 #[serde(rename_all = "camelCase")]
 pub struct PreviewLayout {
     pub overlay_rect: PreviewRect,
+    pub viewport_rect: PreviewRect,
     pub source_rect: PreviewRect,
     pub panel_rect: PreviewRect,
     pub placement: PreviewPlacement,
@@ -130,7 +132,7 @@ pub struct ClipboardPreviewState {
 }
 
 /// 打开或重定向预览窗口，并把最新预览状态广播到预览 webview。
-pub fn show_clipboard_preview(
+pub async fn show_clipboard_preview(
     app: &AppHandle,
     item_id: String,
     anchor: PreviewAnchorRect,
@@ -145,13 +147,18 @@ pub fn show_clipboard_preview(
     let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
     let session_id = preview_session_id_for_show();
     let window = ensure_preview_window(app)?;
+    super::wait_for_webview_usable(&window).await?;
+    if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id
+        || PREVIEW_SUPPRESSED.load(Ordering::SeqCst)
+        || !is_clipboard_window_visible(app)
+    {
+        return Ok(None);
+    }
     let monitor = resolve_preview_monitor(app)?;
     let work_area = preview_overlay_bounds(&monitor);
     let scale_factor = monitor.scale_factor();
     let clipboard_window = clipboard_window_rect(app);
     let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
-
-    prepare_preview_window_for_show(app, &window, &work_area)?;
 
     let state = ClipboardPreviewState {
         request_id,
@@ -169,11 +176,13 @@ pub fn show_clipboard_preview(
         clipboard_window,
     };
 
+    if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
+        return Ok(None);
+    }
     set_preview_state(Some(state.clone()));
     window
         .emit(PREVIEW_UPDATED_EVENT, &state)
         .map_err(|e| anyhow::anyhow!(e))?;
-    show_preview_window(app, &window, &work_area)?;
 
     Ok(Some(state))
 }
@@ -195,14 +204,14 @@ pub fn close_clipboard_preview(app: &AppHandle) -> Result<()> {
 
 /// 立即隐藏预览窗口并清空状态；用于剪贴板窗口隐藏等不需要退出动画的路径。
 pub fn close_clipboard_preview_now(app: &AppHandle) -> Result<()> {
-    PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst);
+    let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
     set_preview_state(None);
 
     if let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
         window
             .emit(PREVIEW_UPDATED_EVENT, Option::<ClipboardPreviewState>::None)
             .map_err(|e| anyhow::anyhow!(e))?;
-        hide_preview_window(app, &window)?;
+        hide_preview_window(app, &window, request_id)?;
     }
 
     Ok(())
@@ -250,7 +259,7 @@ pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         CLIPBOARD_PREVIEW_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preview".into()),
@@ -268,9 +277,21 @@ pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
     .focused(false)
     .focusable(false)
     .disable_drag_drop_handler()
-    .visible(false)
-    .build()
-    .map_err(|err| anyhow::anyhow!("build clipboard preview window: {err}"))?;
+    .visible(false);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .background_color(tauri::webview::Color(0, 0, 0, 0))
+        .additional_browser_args(crate::core::windows_args::ADDITIONAL_BROWSER_ARGS);
+
+    let window = builder
+        .build()
+        .map_err(|err| anyhow::anyhow!("build clipboard preview window: {err}"))?;
+    if !cfg!(target_os = "linux") {
+        window
+            .set_ignore_cursor_events(true)
+            .map_err(anyhow::Error::from)?;
+    }
 
     Ok(())
 }
@@ -302,7 +323,7 @@ fn schedule_preview_window_hide(app: AppHandle, window: WebviewWindow, request_i
             return;
         }
 
-        if let Err(error) = hide_preview_window(&app, &window) {
+        if let Err(error) = hide_preview_window(&app, &window, request_id) {
             log::error!("hide preview window after exit animation failed: {error}");
         }
     });
@@ -339,12 +360,38 @@ fn validate_anchor(anchor: &PreviewAnchorRect) -> Result<()> {
 
 /// 取预览窗口；已被空闲销毁（或尚未创建）时按需重建。
 /// macOS 下每次都兜底确保 NSPanel 转换完成，覆盖重建后的全新窗口。
+///
+/// Windows 下销毁竞态可能留下「注册表还在、原生窗口已死」的僵尸包装：后续
+/// `hwnd()`/`SetWindowPos` 会以 "the underlying handle is not available" 失败并
+/// toast 到用户。此处用一次 `hwnd()` 探测活性，失效即销毁重建，把竞态收敛为自愈。
 fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
-    if app
-        .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-        .is_none()
+    #[cfg(target_os = "windows")]
+    for _ in 0..3 {
+        if app
+            .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+            .is_none()
+        {
+            build_clipboard_preview_window(app)?;
+        }
+
+        let window = get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)?;
+
+        if window.hwnd().is_ok() {
+            return Ok(window);
+        }
+
+        log::warn!("preview window handle unavailable; destroying and rebuilding");
+        let _ = window.destroy();
+    }
+
+    #[cfg(not(target_os = "windows"))]
     {
-        build_clipboard_preview_window(app)?;
+        if app
+            .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+            .is_none()
+        {
+            build_clipboard_preview_window(app)?;
+        }
     }
 
     let window = get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)?;
@@ -355,76 +402,135 @@ fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
     Ok(window)
 }
 
-fn raise_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        set_macos_preview_panel_level(app)
+/// 只显示已完成 React 提交、且仍与当前悬停或空格操作对应的预览。
+pub fn show_rendered_preview(window: &WebviewWindow, request_id: u64) -> Result<()> {
+    if window.label() != CLIPBOARD_PREVIEW_WINDOW_LABEL {
+        return Ok(());
     }
+
+    let window = window.clone();
+    let app = window.app_handle().clone();
+    app.run_on_main_thread(move || {
+        let app = window.app_handle();
+        if request_id != PREVIEW_REQUEST_ID.load(Ordering::SeqCst)
+            || PREVIEW_SUPPRESSED.load(Ordering::SeqCst)
+            || !is_clipboard_window_visible(app)
+        {
+            return;
+        }
+
+        let Ok(Some(state)) = get_clipboard_preview_state() else {
+            return;
+        };
+        if state.request_id != request_id {
+            return;
+        }
+        if let Err(err) = present_preview(&window, &state) {
+            log::warn!("show rendered preview: {err}");
+            return;
+        }
+        lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
+    })
+    .map_err(anyhow::Error::from)?;
+    Ok(())
+}
+
+/// 在 UI 线程按提交的布局一次定位并显示窗口，避免透明 WebView 先以旧尺寸出现在桌面上。
+fn present_preview(window: &WebviewWindow, state: &ClipboardPreviewState) -> anyhow::Result<()> {
+    let viewport = state.layout.viewport_rect;
+    let scale = state.scale_factor;
+    let left = (viewport.left * scale).round() as i32;
+    let top = (viewport.top * scale).round() as i32;
+    let x = state.work_area.x + left;
+    let y = state.work_area.y + top;
+    let width = ((viewport.right() * scale).round() as i32 - left).max(1);
+    let height = ((viewport.bottom() * scale).round() as i32 - top).max(1);
 
     #[cfg(target_os = "windows")]
     {
-        let _ = app;
-        window
-            .set_always_on_top(true)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        raise_windows_preview_window(window, false)?;
-
-        Ok(())
+        let hwnd = HWND(window.hwnd()?.0);
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+        }
     }
-}
 
-fn prepare_preview_window_for_show(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
-    apply_preview_window_bounds(window, work_area)?;
-    window
-        .set_ignore_cursor_events(true)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    raise_preview_window(app, window)
-}
-
-/// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
-fn show_preview_window(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let _ = window;
-        show_macos_preview_panel(app, work_area)?;
+        window.set_position(PhysicalPosition::new(x, y))?;
+        window.set_size(PhysicalSize::new(width as u32, height as u32))?;
+        let panel = window
+            .app_handle()
+            .get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+            .map_err(|err| anyhow::anyhow!("preview panel not found: {err:?}"))?;
+        panel.set_ignores_mouse_events(true);
+        panel.set_level(PanelLevel::Status.value());
+        panel.show();
     }
-
-    #[cfg(target_os = "windows")]
+    #[cfg(target_os = "linux")]
     {
-        let _ = work_area;
-        window.show().map_err(|e| anyhow::anyhow!(e))?;
-        raise_windows_preview_window(window, true)?;
+        window.set_position(PhysicalPosition::new(x, y))?;
+        window.set_size(PhysicalSize::new(width as u32, height as u32))?;
+        // GTK has no native GDK window to shape before the preview is first shown.
+        window.show()?;
+        window.set_ignore_cursor_events(true)?;
     }
+    Ok(())
+}
 
-    lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
+/// 在实际修改 HWND 或 NSPanel 前重新检查请求，避免上一次退出动画隐藏下一次预览。
+fn hide_preview_window(app: &AppHandle, window: &WebviewWindow, request_id: u64) -> Result<()> {
+    let window = window.clone();
+    app.run_on_main_thread(move || {
+        if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
+            return;
+        }
+
+        if let Err(error) = conceal_preview(&window) {
+            log::warn!("hide rendered preview: {error}");
+            return;
+        }
+        lifecycle::on_hidden(
+            window.app_handle(),
+            CLIPBOARD_PREVIEW_WINDOW_LABEL,
+            "preview-hide",
+        );
+    })
+    .map_err(anyhow::Error::from)?;
 
     Ok(())
 }
 
-/// 平台 hide 收口点；成功后推进生命周期到 `HiddenWarm`，启动空闲销毁计时。
-/// 对已隐藏窗口的重复 hide（如剪贴板窗口隐藏时的压制路径）也会走到这里，
-/// 由生命周期管理器对重复进入 `HiddenWarm` 去重计时。
-fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        hide_macos_preview_panel(app)?;
-    }
-
+fn conceal_preview(window: &WebviewWindow) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
-    window.hide().map_err(|e| anyhow::anyhow!(e))?;
-
-    lifecycle::on_hidden(app, CLIPBOARD_PREVIEW_WINDOW_LABEL, "preview-hide");
-
+    unsafe {
+        let hwnd = HWND(window.hwnd()?.0);
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        )?;
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(panel) = window
+        .app_handle()
+        .get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+    {
+        panel.hide();
+    }
+    #[cfg(target_os = "linux")]
+    window.hide()?;
     Ok(())
 }
 
@@ -459,79 +565,6 @@ fn setup_macos_preview_panel(app: &AppHandle, window: &WebviewWindow) -> Result<
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn set_macos_preview_panel_level(app: &AppHandle) -> Result<()> {
-    let handle = app.clone();
-
-    app.run_on_main_thread(move || {
-        if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-            panel.set_level(PanelLevel::Status.value());
-            panel.set_ignores_mouse_events(true);
-        }
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn show_macos_preview_panel(app: &AppHandle, work_area: &PhysicalRect<i32, u32>) -> Result<()> {
-    let handle = app.clone();
-    let preview_window = get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)?;
-    let work_area = *work_area;
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    app.run_on_main_thread(move || {
-        let result = (|| -> Result<()> {
-            apply_preview_window_bounds(&preview_window, &work_area)?;
-            let panel = handle
-                .get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-                .map_err(|e| anyhow::anyhow!("preview panel not found: {e:?}"))?;
-            panel.set_ignores_mouse_events(true);
-            panel.set_level(PanelLevel::Status.value());
-            panel.show();
-            Ok(())
-        })();
-        let _ = tx.send(result);
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    rx.recv()
-        .map_err(|e| anyhow::anyhow!("preview panel show channel closed: {e}"))?
-}
-
-#[cfg(target_os = "macos")]
-fn hide_macos_preview_panel(app: &AppHandle) -> Result<()> {
-    let handle = app.clone();
-
-    app.run_on_main_thread(move || {
-        if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-            panel.hide();
-        }
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    Ok(())
-}
-
-/// 将预览窗口重新压到 Windows topmost 栈顶，避免被同为 always-on-top 的剪贴板窗口盖住。
-#[cfg(target_os = "windows")]
-fn raise_windows_preview_window(window: &WebviewWindow, show: bool) -> Result<()> {
-    let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
-    let hwnd = HWND(raw_hwnd.0 as isize);
-    let mut flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-
-    if show {
-        flags |= SWP_SHOWWINDOW;
-    }
-
-    unsafe {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags).map_err(|e| anyhow::anyhow!(e))?;
-    }
-
-    Ok(())
-}
-
 fn resolve_preview_monitor(app: &AppHandle) -> Result<tauri::Monitor> {
     let clipboard_window = get_window(app, CLIPBOARD_WINDOW_LABEL)?;
     if let Some(monitor) = clipboard_window
@@ -555,38 +588,6 @@ fn preview_overlay_bounds(monitor: &tauri::Monitor) -> PhysicalRect<i32, u32> {
     }
 }
 
-fn apply_preview_window_bounds(
-    window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
-    let size = preview_window_size(work_area);
-
-    window
-        .set_position(PhysicalPosition::new(
-            work_area.position.x,
-            work_area.position.y,
-        ))
-        .map_err(|e| anyhow::anyhow!(e))?;
-    window.set_size(size).map_err(|e| anyhow::anyhow!(e))?;
-    Ok(())
-}
-
-/// 返回实际预览窗口尺寸；Windows 避免精确全屏触发系统勿扰模式。
-fn preview_window_size(work_area: &PhysicalRect<i32, u32>) -> PhysicalSize<u32> {
-    #[cfg(target_os = "windows")]
-    {
-        PhysicalSize::new(
-            work_area.size.width.saturating_sub(1),
-            work_area.size.height,
-        )
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        PhysicalSize::new(work_area.size.width, work_area.size.height)
-    }
-}
-
 fn build_preview_layout(
     anchor: &PreviewAnchorRect,
     scale_factor: f64,
@@ -607,12 +608,38 @@ fn build_preview_layout(
         overlay_rect,
     );
     let (panel_rect, placement) = resolve_panel_rect(source_rect, overlay_rect);
+    let viewport_rect = if cfg!(target_os = "windows") {
+        preview_viewport(source_rect, panel_rect, overlay_rect, scale_factor)
+    } else {
+        overlay_rect
+    };
 
     PreviewLayout {
         overlay_rect,
+        viewport_rect,
         source_rect,
         panel_rect,
         placement,
+    }
+}
+
+/// 保留卡片、最大预览和阴影所需的区域。像素向外取整，避免混合 DPI 下出现一像素裁切。
+fn preview_viewport(
+    source: PreviewRect,
+    panel: PreviewRect,
+    screen: PreviewRect,
+    scale: f64,
+) -> PreviewRect {
+    let lo = |edge: f64| ((edge - PREVIEW_PANEL_MARGIN).max(0.0) * scale).floor() / scale;
+    let hi =
+        |edge: f64, limit: f64| ((edge + PREVIEW_PANEL_MARGIN).min(limit) * scale).ceil() / scale;
+    let left = lo(source.left.min(panel.left));
+    let top = lo(source.top.min(panel.top));
+    PreviewRect {
+        left,
+        top,
+        width: hi(source.right().max(panel.right()), screen.width) - left,
+        height: hi(source.bottom().max(panel.bottom()), screen.height) - top,
     }
 }
 
@@ -871,6 +898,41 @@ mod tests {
         assert!(panel.top >= PREVIEW_PANEL_MARGIN);
         assert!(panel.right() <= overlay().right() - PREVIEW_PANEL_MARGIN);
         assert!(panel.bottom() <= overlay().bottom() - PREVIEW_PANEL_MARGIN);
+    }
+
+    #[test]
+    fn windows_viewport_contains_the_panel_and_anchor_on_fractional_dpi() {
+        let screen = PreviewRect {
+            left: 0.0,
+            top: 0.0,
+            width: 1536.0,
+            height: 864.0,
+        };
+        for (x, y) in [(0.0, 0.0), (416.5, 360.25), (1190.25, 810.0)] {
+            let source = PreviewRect {
+                left: x,
+                top: y,
+                width: 320.0,
+                height: 48.0,
+            };
+            let (panel, _) = resolve_panel_rect(source, screen);
+            let viewport = preview_viewport(source, panel, screen, 1.25);
+            assert!(viewport.width < screen.width && viewport.height < screen.height);
+            assert!(viewport.left >= 0.0 && viewport.top >= 0.0);
+            assert!(viewport.right() <= screen.width && viewport.bottom() <= screen.height);
+            for rect in [source, panel] {
+                assert!(viewport.left <= rect.left && viewport.top <= rect.top);
+                assert!(viewport.right() >= rect.right() && viewport.bottom() >= rect.bottom());
+            }
+            for edge in [
+                viewport.left,
+                viewport.top,
+                viewport.right(),
+                viewport.bottom(),
+            ] {
+                assert!((edge * 1.25 - (edge * 1.25).round()).abs() < 1e-6);
+            }
+        }
     }
 
     #[test]

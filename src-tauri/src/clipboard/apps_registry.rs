@@ -3,7 +3,9 @@
 //! 运行中应用只进缓存；复制捕获、手动添加和默认忽略物化的应用才写入 `clipboard_apps` 表。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use anyhow::anyhow;
@@ -42,12 +44,17 @@ impl AppsRegistry {
     pub async fn load_from_db(&self) -> Result<()> {
         let pool = self.pool().await;
         let all = apps::list_all_apps(&pool).await?;
+
+        self.replace_cache(all);
+        Ok(())
+    }
+
+    pub(crate) fn replace_cache(&self, apps: Vec<ClipboardApp>) {
         let mut cache = self.cache.write().expect("apps registry cache poisoned");
         cache.clear();
-        for app in all {
+        for app in apps {
             cache.insert(app.id.clone(), app);
         }
-        Ok(())
     }
 
     /// 按 id 从内存缓存读取来源应用记录。
@@ -235,6 +242,7 @@ fn app_meta_from_id(id: &str) -> Option<ScannedAppMeta> {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn validate_existing_path(path: &Path) -> Result<()> {
     if !path.exists() {
         return Err(AppError::Clipboard("app path does not exist".to_owned()));

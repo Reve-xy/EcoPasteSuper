@@ -1,19 +1,68 @@
 {
+  "backToTop": "Back to top",
+  "batch": {
+    "actions": "Batch actions",
+    "delete": "Delete",
+    "deleteDone": "Deleted",
+    "deleteUndone": "Delete undone",
+    "exit": "Exit multi-select",
+    "favorite": "Favorite",
+    "mergeCopy": "Merge copy",
+    "mergeDone": "Merged {{count}} items ({{skipped}} skipped), copied to clipboard",
+    "mergeJsonFailed": "Couldn't format JSON. Copied the merged text without JSON formatting.",
+    "moreActions": "More",
+    "moveToGroup": "Move to group",
+    "noGroup": "Remove from group",
+    "openRecycleBin": "Recycle Bin",
+    "queued": "Queued ({{count}} items), Ctrl+Shift+V pastes one by one",
+    "queuePaste": "Queue paste",
+    "selectAllFiltered": "Select all filtered ({{count}})",
+    "selectAllLoaded": "Select loaded",
+    "selected": "{{count}} selected",
+    "undoDelete": "Undo delete",
+    "undoFailed": "Some items could not be restored.",
+    "undoUnavailable": "The records have already been restored or cleared.",
+    "unfavorite": "Unfavorite"
+  },
+  "cleanLink": {
+    "cleaned": "Cleaned",
+    "copied": "Cleaned link copied",
+    "copyCleaned": "Copy cleaned link",
+    "nothingRemoved": "No tracking params found.",
+    "original": "Original",
+    "removed": "Removed params: {{params}}",
+    "skipped": "This link contains signature/auth params and was left unchanged to avoid breaking it.",
+    "title": "Clean Link Tracking Params"
+  },
+  "demoMask": {
+    "maskedContent": "Demo mask enabled"
+  },
+  "edit": {
+    "saving": "Saving…",
+    "textUnavailable": "The text for this entry could not be loaded.",
+    "title": "Edit Content",
+    "viewTitle": "View full text"
+  },
   "empty": {
     "categories": {
       "files": "file",
       "image": "image",
+      "link": "link",
+      "richText": "rich-text",
       "text": "text"
     },
     "category": "No {{category}} records yet",
     "favoriteCategory": "No favorite {{category}} records yet",
     "favorites": "No favorites yet",
+    "filtered": "No records match the current filters",
     "group": "No matching records in \"{{group}}\"",
     "groupCategory": "No {{category}} records in \"{{group}\"",
     "groupFallback": "this group",
     "groupFavoriteCategory": "No favorite {{category}} records in \"{{group}\"",
     "groupFavorites": "No favorites in \"{{group}\"",
     "history": "No clipboard history yet",
+    "loadFailed": "Failed to load records, please retry",
+    "retry": "Retry",
     "searchCategory": "No {{category}} records found for \"{{keyword}}\"",
     "searchFavoriteCategory": "No favorite {{category}} records found for \"{{keyword}}\"",
     "searchFavorites": "No favorites found for \"{{keyword}}\"",
@@ -23,6 +72,35 @@
     "searchGroupFavorites": "No favorites in \"{{group}}\" match \"{{keyword}}\"",
     "searchHistory": "No records found for \"{{keyword}}\""
   },
+  "expiry": {
+    "badge": "Expires {{date}}",
+    "clear": "Remove expiration",
+    "description": "Automatic cleanup permanently deletes this clipboard record after the scheduled time.",
+    "future": "Choose a time in the future.",
+    "inDay": "In one day",
+    "inHour": "In one hour",
+    "localTime": "Local date and time",
+    "protected": "Favorites and pinned items are protected. Remove that protection to set an expiration.",
+    "title": "Record expiration"
+  },
+  "filters": {
+    "clearAll": "Clear filters",
+    "customDays": "Custom days",
+    "customDaysChip": "Custom {{days}} days",
+    "groupChip": "Group",
+    "reset": "Reset filters",
+    "sourceApp": "Source app",
+    "sourceAppAll": "All apps",
+    "time": {
+      "all": "All",
+      "custom": "Custom",
+      "last7Days": "Last 7 days",
+      "last30Days": "Last 30 days",
+      "today": "Today"
+    },
+    "timeRange": "Time range",
+    "title": "Filters"
+  },
   "footer": {
     "shortcuts": "Shortcuts",
     "total": "{{count}} items"
@@ -30,6 +108,7 @@
   "groups": {
     "add": "New group",
     "all": "All",
+    "bar": "Clipboard groups",
     "customIcon": "Custom SVG",
     "delete": "Delete group",
     "deleteConfirmDescription": "After deleting \"{{group}}\", the group will be removed from the group bar. Existing clipboard records will be kept and moved back to an ungrouped state.",
@@ -45,23 +124,46 @@
     "more": "More groups",
     "name": "Name",
     "namePlaceholder": "Enter group name",
+    "pinned": "Pinned",
     "removeIcon": "Remove custom icon",
+    "retentionDays": "Retention in days",
+    "retentionDescription": "Leave empty to inherit the global policy, or enter 0 to keep indefinitely. Shorter retention can expire older records.",
+    "retentionInherit": "Use global retention",
     "text": "Text",
     "uploadSvg": "Upload SVG",
     "useCustomIcon": "Use custom SVG"
   },
   "header": {
     "clearRecords": "Clear records",
-    "logoAlt": "EcoPaste logo",
+    "logoAlt": "EcoPasteSuper logo",
     "moreActions": "More actions",
     "openPreference": "Preferences",
     "pin": "Pin window",
     "searchPlaceholder": "Search clipboard...",
     "unpin": "Unpin"
   },
+  "mergeOptions": {
+    "case": "Letter case",
+    "dedupLines": "Remove duplicate lines",
+    "dropBlankLines": "Remove blank lines",
+    "formatJson": "Format JSON",
+    "lower": "Lowercase",
+    "trim": "Trim each item",
+    "unchanged": "Keep as is",
+    "upper": "Uppercase"
+  },
   "note": {
     "placeholder": "Add a note for this item...",
     "title": "Edit note"
+  },
+  "queue": {
+    "clear": "Clear",
+    "hint": "Ctrl/Cmd+Shift+V pastes the next item",
+    "moveDown": "Move down",
+    "moveUp": "Move up",
+    "pasteNext": "Paste next",
+    "remove": "Remove",
+    "title": "Paste queue ({{count}})"
   },
   "quickActions": {
     "copy": "Copy",
@@ -80,9 +182,16 @@
     "star": "Favorite",
     "starActive": "Unfavorite"
   },
+  "selection": {
+    "copied": "Selection copied",
+    "copy": "Copy selection",
+    "paste": "Paste selection",
+    "selectText": "Select the text you want to copy."
+  },
   "shortcuts": {
     "closePreviewFilterWindow": "Close preview / filters / window",
-    "copySelected": "Copy selected item",
+    "cloudSync": "Sync now or set up cloud sync",
+    "copySelected": "Copy selected item or text",
     "createGroup": "Create group",
     "deleteSelected": "Delete selected item",
     "favoriteSelected": "Favorite / unfavorite",
@@ -92,23 +201,44 @@
     "openPreference": "Open Preferences Window",
     "openSelected": "Open link / email / file location",
     "pasteNth": "Paste one of first 10 items",
+    "pasteQueueNext": "Paste next from queue",
     "pasteSelected": "Paste selected item",
     "pasteSelectedPlain": "Paste selected item as plain text",
+    "pasteTextSelection": "Paste selected text",
     "pinSelected": "Pin / unpin selected item",
     "pinWindow": "Pin / unpin window",
     "previewSelected": "Hold to preview selected item",
+    "selectAllLoaded": "Select all loaded items",
     "showShortcuts": "Show shortcuts",
     "switchCategory": "Switch category",
     "switchCustomGroup": "Switch custom group",
+    "toggleFilters": "Open or close filters",
     "toggleRange": "Toggle all / favorites"
   },
+  "sync": {
+    "busy": "A sync is already in progress, please wait",
+    "done": "Synced: pulled {{pulled}} items, applied {{deleted}} deletions",
+    "status": {
+      "error": "Sync failed",
+      "failed": "Last sync failed, click to retry",
+      "idle": "Sync now",
+      "success": "Synced",
+      "syncing": "Syncing…",
+      "unconfigured": "Cloud sync not configured, click to set up"
+    },
+    "title": "Sync now"
+  },
   "types": {
+    "code": "Code",
     "color": "Color",
+    "command": "Command",
     "email": "Email",
     "files": "Files",
     "html": "HTML",
     "image": "Image",
+    "markdown": "Markdown",
     "path": "Path",
+    "richText": "Rich text",
     "rtf": "RTF",
     "text": "Text",
     "url": "Link"

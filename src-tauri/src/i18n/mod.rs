@@ -5,7 +5,7 @@
 pub mod clipboard_menu;
 pub mod commands;
 mod en_us;
-mod keys;
+pub mod keys;
 pub mod tray;
 mod zh_cn;
 

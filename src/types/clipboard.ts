@@ -11,9 +11,18 @@ export type ClipboardSubKind =
   | "url"
   | "email"
   | "color"
-  | "path";
+  | "path"
+  | "code"
+  | "command"
+  | "markdown";
 
-export type ClipboardPlatform = "macos" | "windows";
+/** Exact content categories used by cloud sync and device transfer in Rust. */
+export type SyncContentCategory =
+  | "plainText"
+  | Exclude<ClipboardKind, "text">
+  | ClipboardSubKind;
+
+export type ClipboardPlatform = "macos" | "windows" | "linux";
 
 /**
  * 右键菜单可用动作。与 Rust `ClipboardAction` 对应（`serde(rename_all = "camelCase")`）。
@@ -24,21 +33,33 @@ export type ClipboardAction =
   | "pasteAsPlainText"
   | "pasteAsPath"
   | "copy"
+  | "sendToDevice"
   | "saveImage"
   | "openLink"
+  | "cleanLink"
   | "sendEmail"
   | "revealInFinder"
   | "revealInExplorer"
+  | "editContent"
+  | "runCommand"
+  | "pasteColorHex"
+  | "pasteColorRgb"
+  | "pasteColorCmyk"
   | "toggleFavorite"
   | "togglePinned"
   | "moveToGroup"
   | "editNote"
+  | "editExpiry"
   | "delete";
 
 export interface ClipboardItem {
   id: string;
   kind: ClipboardKind;
   subKind: ClipboardSubKind | null;
+  /** 关键词查询且命中在摘要窗口之外时，后端生成的全文命中片段（P04）。 */
+  matchSnippet?: string;
+  /** subKind 为 code 时的 Shiki 语法名；其余子类型为 null。 */
+  codeLanguage: string | null;
   groupId: string | null;
   sourceAppId: string | null;
   content: string;
@@ -50,6 +71,7 @@ export interface ClipboardItem {
   width: number | null;
   height: number | null;
   useCount: number;
+  favoriteOrder: number | null;
   isFavorite: boolean;
   isPinned: boolean;
   isSensitive: boolean;
@@ -57,6 +79,7 @@ export interface ClipboardItem {
   note: string | null;
   createdAt: string;
   updatedAt: string;
+  expiresAt?: string;
   /**
    * 后端 LEFT JOIN `clipboard_apps` 顺带返回的来源应用元信息。
    * `sourceAppIconPath` 已由 Rust 命令层用 `AppIconStore` 解析为绝对路径，
@@ -81,6 +104,7 @@ export interface ClipboardItem {
 }
 
 export interface ClipboardApp {
+  filterId?: string | null;
   id: string;
   name: string;
   iconFile: string | null;
@@ -102,21 +126,33 @@ export interface FileEntry {
 export type ClipboardItemSort =
   | "createdAtDesc"
   | "updatedAtDesc"
+  | "favoriteOrder"
   | "useCountDesc";
 
 export type ClipboardGroup = "all" | "text" | "image" | "files" | "favorite";
 
-export type ClipboardRange = "all" | "favorite";
+export type ClipboardRange = "all" | "favorite" | "pinned";
 
-export type ClipboardCategory = ClipboardKind;
+export type ClipboardTextFilter = "link" | "richText";
+
+export type ClipboardCategory = ClipboardKind | ClipboardTextFilter;
 
 export type ClipboardGroupIcon = string;
+
+/** 时间范围筛选预设；`custom` 配合 `timeCustomDays` 使用。 */
+export type ClipboardTimeFilter =
+  | "all"
+  | "today"
+  | "last7Days"
+  | "last30Days"
+  | "custom";
 
 export interface ClipboardGroupRecord {
   id: string;
   name: string;
   icon: ClipboardGroupIcon;
   isHidden: boolean;
+  retentionDays: number | null;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -126,6 +162,7 @@ export interface ClipboardGroupInput {
   name: string;
   icon: ClipboardGroupIcon;
   isHidden: boolean;
+  retentionDays: number | null;
 }
 
 export interface ClipboardItemQuery {
@@ -137,6 +174,14 @@ export interface ClipboardItemQuery {
   group?: ClipboardGroup;
   keyword?: string;
   sort?: ClipboardItemSort;
+  /** 按来源应用过滤，接受原始应用 id 或包系列筛选 id。 */
+  sourceAppId?: string;
+  /** 按链接或富文本筛选文本条目。 */
+  textFilter?: ClipboardTextFilter;
+  /** 按采集时间过滤的下界（含），RFC3339 UTC。 */
+  createdAfter?: string;
+  /** 按采集时间过滤的上界（含），RFC3339 UTC。 */
+  createdBefore?: string;
   limit?: number;
   offset?: number;
 }
@@ -149,6 +194,8 @@ export interface ClipboardItemPage {
   list: ClipboardItem[];
   total: number;
   hasMore: boolean;
+  /** 服务端查到的条目下标和本页起始位置。 */
+  anchor?: { index: number; offset: number };
 }
 
 /**

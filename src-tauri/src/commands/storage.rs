@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -9,9 +8,10 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::core::Result;
+use crate::core::{paths, Result};
 use crate::db::DatabaseState;
-use crate::settings::Settings;
+use crate::settings::{Settings, SettingsStore};
+use crate::window::WindowStateStore;
 
 const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
 const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
@@ -46,6 +46,8 @@ pub type StorageLocation = crate::core::paths::StorageLocation;
 pub struct ChangeStorageLocationResult {
     pub location: StorageLocation,
     pub storage_usage: StorageUsage,
+    /// 目标目录已有数据，本次只切换了指向、没有迁移时为 true。
+    pub adopted_existing: bool,
 }
 
 /// 偏好页允许打开的固定本地目录，避免前端传入任意文件系统路径。
@@ -171,70 +173,69 @@ async fn switch_storage_location(
     db: &DatabaseState,
     target: PathBuf,
 ) -> Result<ChangeStorageLocationResult> {
-    let current = crate::core::paths::app_data_dir(&app)?;
+    let storage_paths = app.state::<paths::StoragePaths>();
+    let _switch = storage_paths.switch_lock.lock().await;
+    let current = paths::app_data_dir(&app)?;
+    let default = paths::default_data_dir(&app)?;
+
+    // 回落状态下运行时已经在默认目录，只差提交指向：不关库、不动数据。
+    if paths::is_storage_fallback_active(&app) && target == default {
+        storage_paths.commit(target)?;
+
+        return current_storage_result(&app, false).await;
+    }
+
     if current == target {
-        return Ok(ChangeStorageLocationResult {
-            location: crate::core::paths::storage_location(&app)?,
-            storage_usage: get_storage_usage(app).await?,
-        });
+        return current_storage_result(&app, false).await;
     }
 
     reject_nested_storage_move(&current, &target)?;
-    if target != crate::core::paths::default_data_dir(&app)? {
+    if target != default {
         crate::core::paths::validate_storage_target(&target)?;
     }
 
     let _pause_guard = pause_watcher(&app);
-    let switch_error = Arc::new(Mutex::new(None::<String>));
-    let switch_error_for_task = switch_error.clone();
-    let app_for_db = app.clone();
-    let current_for_db = current.clone();
-    let target_for_db = target.clone();
+    // 目标目录已有数据时只切换指向：既不覆盖目标，也不删除当前目录的数据。
+    let adopted_existing = target != default && storage_has_data(&target);
+    let mut switch_result = Ok(());
+    db.close_and_replace(|| async {
+        let next = async {
+            if !adopted_existing {
+                copy_storage_data(&current, &target)?;
+            }
 
-    db.close_and_replace(|| async move {
-        let switch_result = (|| -> Result<()> {
-            copy_storage_data(&current_for_db, &target_for_db)?;
-            crate::core::paths::set_app_data_dir(&app_for_db, target_for_db.clone())?;
-            Ok(())
-        })();
-
-        if let Err(err) = switch_result {
-            *switch_error_for_task
-                .lock()
-                .expect("storage switch error poisoned") = Some(err.to_string());
-            crate::core::paths::set_app_data_dir(&app_for_db, current_for_db.clone())?;
-            return crate::db::init(&app_for_db).await;
+            open_and_bind_storage(&app, &storage_paths, &target).await
         }
-
-        match crate::db::init(&app_for_db).await {
+        .await;
+        match next {
             Ok(pool) => Ok(pool),
             Err(err) => {
-                *switch_error_for_task
-                    .lock()
-                    .expect("storage switch error poisoned") = Some(err.to_string());
-                crate::core::paths::set_app_data_dir(&app_for_db, current_for_db.clone())?;
-                crate::db::init(&app_for_db).await
+                switch_result = Err(err);
+                crate::db::init(&app).await
             }
         }
     })
     .await?;
+    switch_result?;
 
-    if let Some(message) = switch_error
-        .lock()
-        .expect("storage switch error poisoned")
-        .take()
-    {
-        return Err(anyhow::anyhow!(message).into());
+    if !adopted_existing {
+        remove_old_storage_data(&app, &current)?;
     }
-
-    let settings = rebase_storage_states(&app).await?;
-    remove_old_storage_data(&app, &current)?;
+    let settings = app.state::<SettingsStore>().snapshot();
     emit_settings_updated(&app, &settings);
     emit_clipboard_imported(&app);
 
+    current_storage_result(&app, adopted_existing).await
+}
+
+async fn current_storage_result(
+    app: &AppHandle,
+    adopted_existing: bool,
+) -> Result<ChangeStorageLocationResult> {
     Ok(ChangeStorageLocationResult {
-        location: crate::core::paths::storage_location(&app)?,
-        storage_usage: get_storage_usage(app).await?,
+        location: paths::storage_location(app)?,
+        storage_usage: get_storage_usage(app.clone()).await?,
+        adopted_existing,
     })
 }
 
@@ -246,13 +247,51 @@ fn reject_nested_storage_move(current: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 把 `src` 的数据内容复制到 `dst`，并在 `dst` 写入 identity。
+///
+/// 目标里已有的同名条目先改名暂存，全部拷贝成功后再删除；中途失败则把目标恢复原样，
+/// 迁移失败或拷贝到一半都不会丢目标数据。
 fn copy_storage_data(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst).with_context(|| format!("failed to create storage dir {dst:?}"))?;
-    for name in STORAGE_CONTENT_DIRS {
-        replace_path(&src.join(name), &dst.join(name))?;
+
+    let mut stash = MigrationStash::default();
+    if let Err(err) = copy_storage_contents(src, dst, &mut stash, replace_path) {
+        stash.rollback();
+
+        return Err(err);
     }
-    crate::core::paths::write_storage_identity(dst)?;
+    stash.commit()?;
+
+    crate::core::paths::write_storage_identity(dst)
+}
+
+/// 逐个复制数据内容目录；`copy` 注入单个条目的复制方式，便于单测模拟中途失败。
+fn copy_storage_contents(
+    src: &Path,
+    dst: &Path,
+    stash: &mut MigrationStash,
+    mut copy: impl FnMut(&Path, &Path, &mut MigrationStash) -> Result<()>,
+) -> Result<()> {
+    for name in STORAGE_CONTENT_DIRS {
+        copy(&src.join(name), &dst.join(name), stash)?;
+    }
+
     Ok(())
+}
+
+/// 目标目录是否已有 EcoPaste 数据：有 identity 文件，且任一内容目录非空。
+fn storage_has_data(dir: &Path) -> bool {
+    if !crate::core::paths::has_storage_identity(dir) {
+        return false;
+    }
+
+    STORAGE_CONTENT_DIRS
+        .iter()
+        .any(|name| dir_has_entries(&dir.join(name)))
+}
+
+fn dir_has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 fn remove_old_storage_data(app: &AppHandle, old: &Path) -> Result<()> {
@@ -309,10 +348,107 @@ fn remove_bootstrap_storage_payload(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace_path(src: &Path, dst: &Path) -> Result<()> {
-    if dst.exists() {
-        remove_path(dst)?;
+/// 迁移暂存条目的文件名后缀：目标原有的 `db` 先改名为 `db.ecopaste-migrating`。
+const MIGRATING_SUFFIX: &str = "ecopaste-migrating";
+
+/// 被改名挪开的目标条目；目标原本不存在时 `temp` 为 `None`。
+struct StashedPath {
+    original: PathBuf,
+    temp: Option<PathBuf>,
+}
+
+/// 目标目录的暂存账本：记录本次迁移动过的每个目标条目，供成功后清理、失败后回滚。
+#[derive(Default)]
+struct MigrationStash {
+    entries: Vec<StashedPath>,
+}
+
+impl MigrationStash {
+    /// 把 `original` 挪开（存在时），之后调用方只管往 `original` 写新内容。
+    fn stash(&mut self, original: &Path) -> Result<()> {
+        let temp = migrating_path(original);
+
+        // 上次迁移被中断留下的暂存：里面才是目标原有数据，先放回原位。
+        if temp.exists() {
+            restore_stashed(&temp, original)?;
+        }
+
+        if !original.exists() {
+            self.entries.push(StashedPath {
+                original: original.to_path_buf(),
+                temp: None,
+            });
+
+            return Ok(());
+        }
+
+        fs::rename(original, &temp)
+            .with_context(|| format!("failed to stash {original:?} before replacing"))?;
+        self.entries.push(StashedPath {
+            original: original.to_path_buf(),
+            temp: Some(temp),
+        });
+
+        Ok(())
     }
+
+    /// 迁移成功：删除全部暂存。
+    fn commit(self) -> Result<()> {
+        for temp in self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.temp.as_deref())
+        {
+            remove_path(temp)?;
+        }
+
+        Ok(())
+    }
+
+    /// 迁移失败：删掉写了一半的新内容，把暂存放回原位。
+    fn rollback(&self) {
+        for entry in self.entries.iter().rev() {
+            if entry.original.exists() {
+                if let Err(err) = remove_path(&entry.original) {
+                    log::error!("remove partially copied {:?} failed: {err}", entry.original);
+                }
+            }
+
+            let Some(temp) = &entry.temp else {
+                continue;
+            };
+            if let Err(err) = fs::rename(temp, &entry.original) {
+                log::error!(
+                    "restore stashed {temp:?} to {:?} failed: {err}",
+                    entry.original
+                );
+            }
+        }
+    }
+}
+
+fn migrating_path(original: &Path) -> PathBuf {
+    let name = original
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    original.with_file_name(format!("{name}.{MIGRATING_SUFFIX}"))
+}
+
+fn restore_stashed(temp: &Path, original: &Path) -> Result<()> {
+    if original.exists() {
+        remove_path(original)?;
+    }
+    fs::rename(temp, original)
+        .with_context(|| format!("failed to restore stashed {temp:?} to {original:?}"))?;
+
+    Ok(())
+}
+
+/// 用 `src` 替换 `dst`：`dst` 原有内容先经 `stash` 挪开，`src` 不存在时只清空 `dst`。
+fn replace_path(src: &Path, dst: &Path, stash: &mut MigrationStash) -> Result<()> {
+    stash.stash(dst)?;
 
     if !src.exists() {
         return Ok(());
@@ -328,6 +464,7 @@ fn replace_path(src: &Path, dst: &Path) -> Result<()> {
             .with_context(|| format!("failed to create parent dir {parent:?}"))?;
     }
     fs::copy(src, dst).with_context(|| format!("failed to copy {src:?} to {dst:?}"))?;
+
     Ok(())
 }
 
@@ -362,18 +499,32 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn rebase_storage_states(app: &AppHandle) -> Result<Settings> {
-    let settings = app.state::<crate::settings::SettingsStore>().rebase(app)?;
-    app.state::<crate::window::WindowStateStore>().rebase(app)?;
-    app.state::<crate::clipboard::ImageStore>().rebase(app)?;
-    app.state::<crate::clipboard::AppIconStore>().rebase(app)?;
-    app.state::<crate::clipboard::FileIconStore>().rebase(app)?;
+/// 先准备目标数据库和需要读取的状态，然后提交指向并更新仓库。调用期间数据库切换锁仍持有。
+async fn open_and_bind_storage(
+    app: &AppHandle,
+    storage_paths: &paths::StoragePaths,
+    target: &Path,
+) -> Result<SqlitePool> {
+    crate::backup::recover_pending_overwrite(target)?;
+    let settings = SettingsStore::prepare_rebase(paths::config_dir_in(target))?;
+    let windows = WindowStateStore::prepare_rebase(paths::state_dir_in(target))?;
+    let pool = crate::db::init::init_in(target).await?;
+    let apps = crate::db::apps::list_all_apps(&pool).await?;
+    let resources = paths::resources_dir_in(target);
 
-    if let Some(registry) = app.try_state::<crate::clipboard::AppsRegistry>() {
-        registry.load_from_db().await?;
-    }
+    storage_paths.commit(target.to_path_buf())?;
+    app.state::<SettingsStore>().apply_rebase(settings);
+    app.state::<WindowStateStore>().apply_rebase(windows);
+    app.state::<crate::clipboard::ImageStore>()
+        .rebase(&resources);
+    app.state::<crate::clipboard::AppIconStore>()
+        .rebase(&resources);
+    app.state::<crate::clipboard::FileIconStore>()
+        .rebase(&resources);
+    app.state::<crate::clipboard::AppsRegistry>()
+        .replace_cache(apps);
 
-    Ok(settings)
+    Ok(pool)
 }
 
 fn emit_settings_updated(app: &AppHandle, settings: &Settings) {
@@ -688,5 +839,122 @@ mod tests {
         assert!(!root.exists());
         assert!(container.exists());
         assert!(container.join("prod").exists());
+    }
+
+    fn write(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn child_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+
+        names
+    }
+
+    #[test]
+    fn storage_has_data_requires_identity_and_content() {
+        let temp = TempDir::new();
+
+        assert!(!storage_has_data(temp.path()));
+
+        write(&temp.path().join("db").join("clipboard.db"), "db");
+        assert!(!storage_has_data(temp.path()));
+
+        crate::core::paths::write_storage_identity(temp.path()).unwrap();
+        assert!(storage_has_data(temp.path()));
+
+        fs::remove_dir_all(temp.path().join("db")).unwrap();
+        assert!(!storage_has_data(temp.path()));
+    }
+
+    #[test]
+    fn copy_storage_data_replaces_target_and_leaves_no_stash() {
+        let temp = TempDir::new();
+        let (src, dst) = (temp.path().join("src"), temp.path().join("dst"));
+        write(&src.join("db").join("clipboard.db"), "new-db");
+        write(&src.join("config").join("settings.json"), "new-settings");
+        write(&dst.join("db").join("clipboard.db"), "old-db");
+        write(&dst.join("resources").join("image.png"), "old-image");
+
+        copy_storage_data(&src, &dst).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dst.join("db").join("clipboard.db")).unwrap(),
+            "new-db"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("config").join("settings.json")).unwrap(),
+            "new-settings"
+        );
+        // 源里没有 resources：目标原有内容被清掉，与迁移语义一致。
+        assert!(!dst.join("resources").exists());
+        assert!(crate::core::paths::has_storage_identity(&dst));
+        assert_eq!(
+            child_names(&dst),
+            vec![
+                ".ecopaste-storage.json".to_owned(),
+                "config".to_owned(),
+                "db".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn copy_storage_failure_restores_target() {
+        let temp = TempDir::new();
+        let (src, dst) = (temp.path().join("src"), temp.path().join("dst"));
+        write(&src.join("db").join("clipboard.db"), "new-db");
+        write(&src.join("config").join("settings.json"), "new-settings");
+        write(&dst.join("db").join("clipboard.db"), "old-db");
+        write(&dst.join("resources").join("image.png"), "old-image");
+
+        let mut stash = MigrationStash::default();
+        let mut calls = 0;
+        let result = copy_storage_contents(&src, &dst, &mut stash, |src, dst, stash| {
+            calls += 1;
+            if calls == 2 {
+                return Err(anyhow::anyhow!("disk full").into());
+            }
+
+            replace_path(src, dst, stash)
+        });
+        assert!(result.is_err());
+        stash.rollback();
+
+        assert_eq!(
+            fs::read_to_string(dst.join("db").join("clipboard.db")).unwrap(),
+            "old-db"
+        );
+        assert!(dst.join("resources").join("image.png").exists());
+        assert!(!dst.join("config").exists());
+        assert_eq!(
+            child_names(&dst),
+            vec!["db".to_owned(), "resources".to_owned()]
+        );
+    }
+
+    #[test]
+    fn interrupted_stash_is_restored_before_next_migration() {
+        let temp = TempDir::new();
+        let target = temp.path().join("db");
+        write(&target.join("clipboard.db"), "partial-copy");
+        write(&migrating_path(&target).join("clipboard.db"), "precious");
+
+        let mut stash = MigrationStash::default();
+        stash.stash(&target).unwrap();
+        stash.rollback();
+
+        assert_eq!(
+            fs::read_to_string(target.join("clipboard.db")).unwrap(),
+            "precious"
+        );
+        assert!(!migrating_path(&target).exists());
     }
 }

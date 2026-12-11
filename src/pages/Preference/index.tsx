@@ -1,6 +1,6 @@
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { useMount } from "ahooks";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import type { ChangeEvent, FC } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,6 +20,7 @@ import {
 } from "@/commands";
 import ScrollArea from "@/components/ScrollArea";
 import { TAURI_EVENT } from "@/constants/events";
+import { useAppReducedMotion } from "@/hooks/useAppReducedMotion";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
 import { preloadSourceApps, reloadSourceApps } from "@/stores/sourceApps";
@@ -70,8 +71,7 @@ interface AppMetadata {
 const Preference: FC = () => {
   const { t } = useTranslation("preferences");
   const settings = useSnapshot(settingsState) as Settings;
-  const shouldReduceMotion = useReducedMotion();
-  const reduceMotion = shouldReduceMotion === true;
+  const reduceMotion = useAppReducedMotion();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [activeTabId, setActiveTabId] = useState<PreferenceTabId>("record");
   const [activeSectionId, setActiveSectionId] = useState("capture");
@@ -89,7 +89,6 @@ const Preference: FC = () => {
     useState<StorageLocation | null>(null);
   const [backupImportTarget, setBackupImportTarget] =
     useState<BackupReceivedPayload | null>(null);
-
   const activeTab =
     preferenceTabs.find((tab) => {
       return tab.id === activeTabId;
@@ -97,9 +96,6 @@ const Preference: FC = () => {
   const searchResults = useMemo(() => {
     return searchPreferenceSettings(searchQuery, t);
   }, [searchQuery, t]);
-  const totalSettings = activeTab.sections.reduce((total, section) => {
-    return total + section.settings.length;
-  }, 0);
   const activeSection =
     activeTab.sections.find((section) => {
       return section.id === activeSectionId;
@@ -152,20 +148,22 @@ const Preference: FC = () => {
     });
   };
 
+  /** 返回是否已保存：值没变、转到弹窗或用户取消确认时为 `false`，带草稿的控件据此回退输入。 */
   const handleSettingChange = async (
     setting: PreferenceSetting,
     value: SettingValue,
-  ) => {
-    if (!setting.path) return;
+  ): Promise<boolean> => {
+    if (!setting.path) return false;
 
     const currentValue = setting.value?.(settings);
-    if (currentValue === void 0) return;
-    if (settingValuesEqual(currentValue, value)) return;
+    if (currentValue === void 0) return false;
+    if (settingValuesEqual(currentValue, value)) return false;
 
     try {
-      await commitSettingChange(setting, value);
+      return await commitSettingChange(setting, value);
     } catch {
       // 错误 toast 已由 commands 层统一处理；设置镜像等待 Rust 事件回灌。
+      return false;
     }
   };
 
@@ -364,44 +362,48 @@ const Preference: FC = () => {
             searchQuery={searchQuery}
             searchResults={searchResults}
             shouldReduceMotion={reduceMotion}
-            totalSettings={totalSettings}
           />
 
           <ScrollArea
             className="min-h-0 flex-1"
-            contentClassName="p-6"
+            // 应用过滤是等高双栏布局：内容盒必须恰好是视口高度（不是「至少」），两栏才有确定高度、
+            // 才能在各自内部滚动；分组自带最小高度，窗口更矮时整页滚动。其它分组按内容高度。
+            contentClassName={cn("p-6", {
+              "flex h-full flex-col": isSourceSection,
+            })}
             data-tauri-drag-region
             ref={contentRef}
           >
-            <AnimatePresence mode="wait">
-              {activeSection ? (
-                <motion.div
-                  animate={{ opacity: 1 }}
-                  className={cn(
-                    "flex flex-col",
-                    isSourceSection ? "h-full max-w-none" : "max-w-228",
-                  )}
-                  exit={{ opacity: 0 }}
-                  initial={{ opacity: 0 }}
-                  key={`${activeTabId}-${activeSection.id}`}
-                  transition={{
-                    duration: reduceMotion ? 0 : 0.12,
-                    ease: "easeOut",
-                  }}
-                >
-                  <PreferenceSection
-                    highlightedSettingId={highlightTarget?.settingId ?? null}
-                    highlightToken={highlightTarget?.token ?? 0}
-                    onActionComplete={handleActionComplete}
-                    onChange={handleSettingChange}
-                    section={activeSection}
-                    settings={settings}
-                    shouldReduceMotion={reduceMotion}
-                    storageLocation={storageLocation}
-                  />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+            {activeSection ? (
+              <motion.div
+                animate={{ opacity: 1, y: 0 }}
+                className={cn(
+                  "flex flex-col",
+                  // 普通分组保底 24rem 宽：窗口再窄时内容区横向滚动，而不是把说明文字挤成竖排
+                  isSourceSection
+                    ? "min-h-0 max-w-none flex-1"
+                    : "max-w-228 min-w-96",
+                )}
+                initial={reduceMotion ? false : { opacity: 0.85, y: 3 }}
+                key={`${activeTabId}-${activeSection.id}`}
+                transition={{
+                  duration: reduceMotion ? 0 : 0.12,
+                  ease: "easeOut",
+                }}
+              >
+                <PreferenceSection
+                  highlightedSettingId={highlightTarget?.settingId ?? null}
+                  highlightToken={highlightTarget?.token ?? 0}
+                  onActionComplete={handleActionComplete}
+                  onChange={handleSettingChange}
+                  onStorageCleaned={initializeStorageUsage}
+                  section={activeSection}
+                  settings={settings}
+                  shouldReduceMotion={reduceMotion}
+                  storageLocation={storageLocation}
+                />
+              </motion.div>
+            ) : null}
           </ScrollArea>
         </main>
       </motion.div>

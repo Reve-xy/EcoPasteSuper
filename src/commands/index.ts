@@ -4,8 +4,7 @@
  * 约定：
  * - 每个 `#[tauri::command]` 在此文件**只**有一个对应的 TS 包装函数，命名与 Rust 函数同名转 camelCase。
  * - 调用方一律 `import { foo } from "@/commands"`，**禁止**裸调 `invoke` 或引用 `TAURI_COMMAND` 常量。
- * - 错误处理在本文件统一收口：失败时 log + antd message error toast，
- *   然后再 rethrow。调用方按需用 `try/catch` 决定成功后做什么，**不要再写错误 toast**。
+ * - 失败统一记录日志并重新抛出。命令默认弹出错误 toast，已有行内错误状态的查询可以省略 toast。
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -17,13 +16,33 @@ import type {
   ClipboardApp,
   ClipboardGroupInput,
   ClipboardGroupRecord,
+  ClipboardItem,
   ClipboardItemPage,
   ClipboardItemQuery,
   ClipboardKind,
   ClipboardSubKind,
   UpdateNoteResult,
 } from "@/types/clipboard";
-import type { Settings, SettingsPatch } from "@/types/settings";
+import type {
+  CloudAutomationView,
+  CloudConnection,
+  CloudOptionsView,
+  CloudPreferenceSection,
+  CloudPreferencesPreview,
+  CloudProvider,
+  CloudSyncChange,
+  CloudSyncScope,
+  SnapshotMode,
+  SnapshotPlan,
+} from "@/types/cloudSync";
+import type {
+  DeviceTransferActivity,
+  DeviceTransferPairing,
+  DeviceTransferPeerInput,
+  DeviceTransferPreferences,
+  DeviceTransferView,
+} from "@/types/deviceTransfer";
+import type { Retention, Settings, SettingsPatch } from "@/types/settings";
 import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
 import { confirmClearClipboardItems } from "./confirmClearClipboardItems";
@@ -65,6 +84,7 @@ export interface ContextMenuItemPayload {
 }
 
 export interface ContextMenuShowPayload {
+  requestId: number;
   itemId: string;
   isFavorite: boolean;
   isPinned: boolean;
@@ -72,6 +92,7 @@ export interface ContextMenuShowPayload {
 }
 
 export interface ShowContextSubmenuInput {
+  requestId?: number;
   action: ClipboardAction;
   anchor: ContextSubmenuAnchor;
   groups: ContextSubmenuGroupInput[];
@@ -110,6 +131,7 @@ export type ClipboardPreviewPlacement = "right" | "left" | "bottom" | "top";
 
 export interface ClipboardPreviewLayout {
   overlayRect: ClipboardPreviewRect;
+  viewportRect: ClipboardPreviewRect;
   sourceRect: ClipboardPreviewRect;
   panelRect: ClipboardPreviewRect;
   placement: ClipboardPreviewPlacement;
@@ -158,11 +180,17 @@ export interface StorageLocation {
   currentPath: string;
   defaultPath: string;
   isCustom: boolean;
+  /** 自定义数据目录暂时不可用、本次运行回落到默认目录时为 true。 */
+  fallbackActive: boolean;
+  /** 暂时不可用的自定义数据目录路径；未处于回落状态时为 null。 */
+  unavailablePath: string | null;
 }
 
 export interface ChangeStorageLocationResult {
   location: StorageLocation;
   storageUsage: StorageUsage;
+  /** 目标目录已有数据，本次只切换了指向、没有迁移时为 true。 */
+  adoptedExisting: boolean;
 }
 
 export type PreferenceDirectoryTarget = "data" | "logs";
@@ -200,6 +228,7 @@ export interface ImportHistoryBackupInput {
 
 export interface ImportHistoryBackupOptions {
   strategy: BackupImportStrategy;
+  restoreSettings?: boolean;
 }
 
 export interface ImportHistoryBackupResult {
@@ -306,12 +335,11 @@ const toAppError = (error: unknown): AppError => {
 };
 
 /**
- * invoke 的通用包装：失败 → log + toast + rethrow。
- * `label` 用于 toast 文案（"xxx 失败：message"）。
+ * 调用失败时记录日志并重新抛出。传入文案键时也显示错误 toast。
  */
 const call = async <T>(
   command: string,
-  labelKey: string,
+  labelKey: string | null,
   args?: Record<string, unknown>,
 ): Promise<T> => {
   try {
@@ -320,20 +348,57 @@ const call = async <T>(
     const appError = toAppError(error);
 
     log.error(`invoke ${command} failed`, appError);
-    getMessageApi().error(
-      i18n.t("commands:error", {
-        label: i18n.t(labelKey),
-        message: appError.message,
-      }),
-    );
+    if (labelKey) {
+      getMessageApi().error(
+        i18n.t("commands:error", {
+          label: i18n.t(labelKey),
+          message: appError.message,
+        }),
+      );
+    }
 
     throw appError;
   }
 };
 
-/**
- * 拉取设置首屏快照；后续刷新走 `settings://updated` 事件。
- */
+export interface GlobalShortcutConflict {
+  action: "open_clipboard" | "open_preference" | "paste_plain";
+  binding: string;
+  reason: string;
+}
+
+/** 读取已保存但未注册成功的系统快捷键。 */
+export const getGlobalShortcutConflicts = () => {
+  return call<GlobalShortcutConflict[]>(
+    TAURI_COMMAND.GET_GLOBAL_SHORTCUT_CONFLICTS,
+    "commands:labels.loadSettings",
+  );
+};
+
+export interface GnomeWaylandStatus {
+  shellVersion: string | null;
+  state:
+    | "notApplicable"
+    | "unsupported"
+    | "missing"
+    | "needsRelogin"
+    | "disabled"
+    | "starting"
+    | "ready"
+    | "error";
+}
+
+/** 读取当前 GNOME 会话及扩展连接状态。 */
+export const getGnomeWaylandStatus = () => {
+  return call<GnomeWaylandStatus>(TAURI_COMMAND.GET_GNOME_WAYLAND_STATUS, null);
+};
+
+/** 安装当前用户的 GNOME 扩展，或启用已被桌面识别的扩展。 */
+export const setupGnomeWayland = () => {
+  return call<GnomeWaylandStatus>(TAURI_COMMAND.SETUP_GNOME_WAYLAND, null);
+};
+
+/** 拉取设置首屏快照，后续通过设置更新事件刷新。 */
 export const getSettings = () => {
   return call<Settings>(
     TAURI_COMMAND.GET_SETTINGS,
@@ -464,6 +529,35 @@ export const updateSettings = (patch: SettingsPatch) => {
   );
 };
 
+export type HistoryLimitChange =
+  | { retention: Retention }
+  | { maxCount: number };
+
+interface HistoryCleanupPreview {
+  candidates: { count: number; fingerprint: string };
+  change: HistoryLimitChange;
+  checkedAt: string;
+  previous: HistoryLimitChange;
+}
+
+/** 预览一个历史保留设置的改动及其候选记录。 */
+export const previewHistoryCleanup = (change: HistoryLimitChange) => {
+  return call<HistoryCleanupPreview>(
+    TAURI_COMMAND.PREVIEW_HISTORY_CLEANUP,
+    "commands:labels.previewHistoryCleanup",
+    { change },
+  );
+};
+
+/** 提交原样返回的预览，由 Rust 核对清理范围。 */
+export const applyHistoryLimit = (preview: HistoryCleanupPreview) => {
+  return call<Settings>(
+    TAURI_COMMAND.APPLY_HISTORY_LIMIT,
+    "commands:labels.saveSettings",
+    { preview },
+  );
+};
+
 /**
  * 恢复所有偏好默认值；历史记录和资源文件不受影响。
  */
@@ -502,10 +596,22 @@ export const getUpdateStatus = () => {
  * 手动检查更新。
  */
 export const checkForUpdates = () => {
-  return call<AppUpdateStatus>(
-    TAURI_COMMAND.CHECK_FOR_UPDATES,
-    "commands:labels.checkForUpdates",
-  );
+  return call<AppUpdateStatus>(TAURI_COMMAND.CHECK_FOR_UPDATES, null);
+};
+
+/** 只读取 GitHub 更新凭据是否已保存。 */
+export const hasUpdateGitHubToken = () => {
+  return call<boolean>(TAURI_COMMAND.HAS_UPDATE_GITHUB_TOKEN, null);
+};
+
+/** 保存专用只读令牌，传入 null 移除已保存的令牌。 */
+export const saveUpdateGitHubToken = (token: string | null) => {
+  return call<void>(TAURI_COMMAND.SAVE_UPDATE_GITHUB_TOKEN, null, { token });
+};
+
+/** 判断 GitHub 是否拒绝了版本读取请求。 */
+export const isGitHubUpdateAccessError = (error: unknown) => {
+  return toAppError(error).kind === "GitHubUpdateAccess";
 };
 
 /**
@@ -563,6 +669,7 @@ export const getStorageLocation = () => {
 
 /**
  * 将数据迁移到用户选择的父目录下，并热切换运行时数据根。
+ * 目标目录已有数据时不迁移，直接切换到那份数据。
  */
 export const changeStorageLocation = async (targetParentDir: string) => {
   const result = await call<ChangeStorageLocationResult>(
@@ -571,7 +678,13 @@ export const changeStorageLocation = async (targetParentDir: string) => {
     { targetParentDir },
   );
 
-  getMessageApi().success(i18n.t("commands:messages.storageLocationChanged"));
+  getMessageApi().success(
+    i18n.t(
+      result.adoptedExisting
+        ? "commands:messages.storageLocationAdopted"
+        : "commands:messages.storageLocationChanged",
+    ),
+  );
 
   return result;
 };
@@ -793,22 +906,13 @@ export const setAutostart = (enabled: boolean) => {
 };
 
 /**
- * 查询本次是否由自启动参数唤起。
+ * 列出 DB 已知应用和运行中应用。历史筛选可按包系列归并不同版本。
  */
-export const isLaunchedViaAutostart = () => {
-  return call<boolean>(
-    TAURI_COMMAND.IS_LAUNCHED_VIA_AUTOSTART,
-    "commands:labels.loadLaunchSource",
-  );
-};
-
-/**
- * 列出可过滤应用：DB 已知应用加上当前运行中应用。
- */
-export const listAllApps = () => {
+export const listAllApps = (options?: { groupPackageVersions: boolean }) => {
   return call<ClipboardApp[]>(
     TAURI_COMMAND.LIST_ALL_APPS,
     "commands:labels.loadApps",
+    options,
   );
 };
 
@@ -837,11 +941,14 @@ export const deleteUnreferencedClipboardApps = (ids: string[]) => {
 /**
  * 列表查询；返回顶页项 + 总数 + `hasMore`，供列表分页与 Footer 共用。
  */
-export const listClipboardItems = (query: ClipboardItemQuery) => {
+export const listClipboardItems = (
+  query: ClipboardItemQuery,
+  anchorId?: string,
+) => {
   return call<ClipboardItemPage>(
     TAURI_COMMAND.LIST_CLIPBOARD_ITEMS,
     "commands:labels.loadClipboardList",
-    { query },
+    { anchorId, query },
   );
 };
 
@@ -1003,6 +1110,980 @@ export const writeToClipboard = async (id: string, plain: boolean) => {
  * `plain` 为显式纯文本 / 路径粘贴动作；默认粘贴格式由 Rust 按设置与记录类型决定。
  * 回车 / 数字快捷键 / 右键菜单全部走这里。
  */
+/**
+ * 把卡片内选中的一段纯文本写回系统剪贴板（选区复制）。
+ * 不入库、不 toast 复用计数；成功提示由调用方按场景决定。
+ */
+export const writeTextToClipboard = (
+  text: string,
+  errorLabel: string | null = "commands:labels.copySelection",
+) => {
+  return call<void>(TAURI_COMMAND.WRITE_TEXT_TO_CLIPBOARD, errorLabel, {
+    text,
+  });
+};
+
+/**
+ * 「选中文本 → 写回 + 粘贴」组合命令；窗口隐藏与粘贴时序由 Rust 处理。
+ */
+/**
+ * 按指定格式（hex / rgb / cmyk）把颜色条目写回系统剪贴板。
+ */
+export const writeColorToClipboard = (
+  id: string,
+  format: "hex" | "rgb" | "cmyk",
+) => {
+  return call<void>(
+    TAURI_COMMAND.WRITE_COLOR_TO_CLIPBOARD,
+    "commands:labels.pasteColor",
+    { format, id },
+  );
+};
+
+/**
+ * 运行 Windows 系统指令条目（白名单校验在 Rust 侧二次执行）。
+ */
+export interface StorageTypeStat {
+  kind: ClipboardKind;
+  subKind: ClipboardSubKind | null;
+  count: number;
+  totalSize: number;
+}
+
+/** 存储统计 / 按类型清理的时间范围；Rust 解析为本地日历边界的 UTC 左闭右开窗口。 */
+export type StatsTimeRange =
+  | { type: "all" }
+  | { type: "today" }
+  | { type: "thisWeek" }
+  | { type: "thisMonth" }
+  | { type: "lastDays"; days: number }
+  | { type: "custom"; start: string; end: string };
+
+/**
+ * 存储统计：按类型聚合条数与体积。条件显式传入（不依赖调用方 state 时机）。
+ */
+export const getStorageTypeStats = (
+  favoritesOnly: boolean,
+  range: StatsTimeRange,
+) => {
+  return call<StorageTypeStat[]>(TAURI_COMMAND.GET_STORAGE_TYPE_STATS, null, {
+    favoritesOnly,
+    range,
+  });
+};
+
+/** 按类型清理的完整条件：类型 + 时间范围 + 收藏范围 + 保护策略。 */
+export interface TypeCleanupFilter {
+  types: string[];
+  range: StatsTimeRange;
+  /** 仅收藏视图：候选限定为收藏；配合保护策略不会清理普通记录。 */
+  favoritesOnly: boolean;
+  deleteFavorites: boolean;
+  deletePinned: boolean;
+}
+
+/** 清理预览结果：集合已冻结进后端会话，`sessionId` 是确认执行的唯一凭据。 */
+export interface CleanupPreview {
+  sessionId: string;
+  removableCount: number;
+  removableSize: number;
+  protectedCount: number;
+  expiresAt: string;
+}
+
+/**
+ * 清理预览：把候选集合连同指纹冻结进有限期会话（5 分钟）。预览之后新增、
+ * 导入或回填的记录不会进入已确认的删除集合。
+ */
+export const previewClipboardCleanupByTypes = (filter: TypeCleanupFilter) => {
+  return call<CleanupPreview>(
+    TAURI_COMMAND.PREVIEW_CLIPBOARD_CLEANUP_BY_TYPES,
+    "commands:labels.cleanByTypes",
+    { filter },
+  );
+};
+
+/**
+ * 执行确认清理：只凭预览回传的会话标识；正文 / 分组变化会被要求重新预览，
+ * 不存在与刚受保护的记录自动跳过。
+ */
+export const deleteClipboardItemsByTypes = (sessionId: string) => {
+  return call<BatchOperationResult>(
+    TAURI_COMMAND.DELETE_CLIPBOARD_ITEMS_BY_TYPES,
+    "commands:labels.cleanByTypes",
+    { sessionId },
+  );
+};
+
+/** 「全选筛选结果」的会话快照：前端只持有标识与计数，不取回 ID 全集。 */
+export interface SelectionSnapshot {
+  sessionId: string;
+  count: number;
+  expiresAt: string;
+  /** 回显创建请求的查询版本，据此丢弃过期响应。 */
+  queryVersion: string;
+}
+
+/**
+ * 创建选择会话：把冻结查询的完整结果冻结在后端（有界）。
+ * `queryVersion` 为前端生成的查询指纹，服务端仅回显。
+ */
+export const prepareClipboardSelection = (
+  query: ClipboardItemQuery,
+  queryVersion: string,
+) => {
+  return call<SelectionSnapshot>(
+    TAURI_COMMAND.PREPARE_CLIPBOARD_SELECTION,
+    "commands:labels.loadClipboardList",
+    { query, queryVersion },
+  );
+};
+
+/** 单日统计数据的可靠程度；`unavailable` 的日期不能画成零。 */
+export type DayCoverage = "complete" | "partial" | "unavailable";
+
+/** 使用统计日序列点（S02）。 */
+export interface DailyMetricPoint {
+  date: string;
+  captureEvent: number;
+  newItem: number;
+  duplicateCapture: number;
+  inAppCopy: number;
+  pasteTrigger: number;
+  /** 统计写入缺口日期为 `unavailable`，总量线须断开。 */
+  coverage: DayCoverage;
+}
+
+/** 分类日序列点：`counts` 为 null 表示该日无可靠分类数据。 */
+export interface CategoryDailyPoint {
+  date: string;
+  /** 类别 → 采集次数；缺键按 0 展示。 */
+  counts: Record<string, number> | null;
+  coverage: DayCoverage;
+}
+
+/** 来源应用分布行（采集事件口径）。 */
+export interface SourceDistributionRow {
+  sourceAppId: string | null;
+  appName: string | null;
+  captureEvent: number;
+}
+
+/** 常用内容行（仅摘要级字段，敏感条目已脱敏）。 */
+export interface TopUsedRow {
+  id: string;
+  kind: string;
+  summary: string | null;
+  useCount: number;
+  isSensitive: boolean;
+}
+
+/** 使用统计汇总（S02）：存量概览 + 事件趋势 + 分布 + 常用内容。 */
+export interface ClipboardStatistics {
+  totalItems: number;
+  favoriteItems: number;
+  imageItems: number;
+  sinceDate: string | null;
+  series: DailyMetricPoint[];
+  sources: SourceDistributionRow[];
+  topUsed: TopUsedRow[];
+  /** 首次成功记录分类的时间；null = 尚无分类数据（历史不回补）。 */
+  categorySince: string | null;
+  categorySeries: CategoryDailyPoint[];
+  /** 窗口内存在已检测到的统计写入缺口。 */
+  categoryIncomplete: boolean;
+}
+
+/** 使用统计汇总：`range` 与存储大盘同一套时间范围语义。 */
+/** 同步状态摘要（Y01）：不触网，窗口重建后可重新读取。 */
+export interface SyncStatusView {
+  configured: boolean;
+  lastSyncAt: string | null;
+  lastSyncAttemptAt: string | null;
+  lastSyncFailed: boolean;
+  /** 上次同步失败的可读原因；失败标记存在期间可见。 */
+  lastSyncError: string | null;
+  intervalHours: number;
+  syncDueNow: boolean;
+  deviceId: string | null;
+  nextPushSeq: number;
+  pulledDevices: number;
+}
+
+/** 读取同步状态（Y01）。 */
+/** 粘贴队列项（F02）。 */
+export interface QueueEntry {
+  id: string;
+  kind: string;
+  summary: string | null;
+  plain: boolean;
+}
+
+/** 粘贴队列快照（F02）。 */
+export interface QueueSnapshot {
+  entries: QueueEntry[];
+  current: QueueEntry | null;
+}
+
+/** 读取粘贴队列。 */
+/** E06 链接清理结果。 */
+export interface CleanLinkResult {
+  cleanedUrl: string;
+  removedParams: string[];
+  skippedBySignature: boolean;
+}
+
+/** 清理链接跟踪参数（E06,纯本地处理）。 */
+export const cleanLinkParams = (
+  url: string,
+  domainExceptions?: string[],
+  force?: boolean,
+) => {
+  return call<CleanLinkResult>(
+    TAURI_COMMAND.CLEAN_LINK_PARAMS,
+    "commands:labels.cleanLink",
+    {
+      input: {
+        domainExceptions: domainExceptions ?? [],
+        force: force ?? false,
+        url,
+      },
+    },
+  );
+};
+
+/** E06 菜单入口结果：原文 + 清理结果（预览弹窗用）。 */
+export interface CleanLinkItemView {
+  originalUrl: string;
+  cleanedUrl: string;
+  removedParams: string[];
+  skippedBySignature: boolean;
+}
+
+/** 按条目 id 清理链接跟踪参数：完整 URL 由服务端读取。 */
+export const cleanClipboardItemLink = (id: string) => {
+  return call<CleanLinkItemView>(
+    TAURI_COMMAND.CLEAN_CLIPBOARD_ITEM_LINK,
+    "commands:labels.cleanLink",
+    { id },
+  );
+};
+
+/** 读取演示遮挡模式状态（E08）。 */
+export const getDemoMaskState = () => {
+  return call<boolean>(
+    TAURI_COMMAND.GET_DEMO_MASK_STATE,
+    "commands:labels.demoMask",
+  );
+};
+
+/** 进入 / 退出演示遮挡模式（E08）。 */
+export const setDemoMaskState = (enabled: boolean) => {
+  return call<void>(
+    TAURI_COMMAND.SET_DEMO_MASK_STATE,
+    "commands:labels.demoMask",
+    { enabled },
+  );
+};
+
+export const getPasteQueue = () => {
+  return call<QueueSnapshot>(
+    TAURI_COMMAND.GET_PASTE_QUEUE,
+    "commands:labels.pasteQueue",
+  );
+};
+
+/** 批量加入队列尾部（多选 → 队列）。 */
+export const extendPasteQueue = (
+  input: BatchOperationInput,
+  plain: boolean,
+) => {
+  return call<QueueSnapshot>(
+    TAURI_COMMAND.EXTEND_PASTE_QUEUE,
+    "commands:labels.pasteQueue",
+    {
+      input,
+      plain,
+    },
+  );
+};
+
+/** 移除指定项 / 清空队列。 */
+export const removePasteQueueEntries = (ids: string[], clear: boolean) => {
+  return call<QueueSnapshot>(
+    TAURI_COMMAND.REMOVE_PASTE_QUEUE_ENTRIES,
+    "commands:labels.pasteQueue",
+    { clear, ids },
+  );
+};
+
+/** 按前端给出的完整顺序重排。 */
+export const reorderPasteQueue = (ids: string[]) => {
+  return call<QueueSnapshot>(
+    TAURI_COMMAND.REORDER_PASTE_QUEUE,
+    "commands:labels.pasteQueue",
+    {
+      ids,
+    },
+  );
+};
+
+/** 粘贴队首一项；成功弹出并返回新快照，注入失败不前进。 */
+export const pasteNextFromQueue = () => {
+  return call<QueueSnapshot>(
+    TAURI_COMMAND.PASTE_NEXT_FROM_QUEUE,
+    "commands:labels.pasteQueue",
+  );
+};
+
+export const getClipboardSyncStatus = () => {
+  return call<SyncStatusView>(
+    TAURI_COMMAND.GET_CLIPBOARD_SYNC_STATUS,
+    "commands:labels.loadS3Config",
+  );
+};
+
+export const getClipboardStatistics = (range: StatsTimeRange) => {
+  return call<ClipboardStatistics>(
+    TAURI_COMMAND.GET_CLIPBOARD_STATISTICS,
+    "commands:labels.loadStorageStats",
+    { range },
+  );
+};
+
+/** 清空全部统计数据（内容记录与统计开关不受影响）。 */
+export const clearClipboardStatistics = () => {
+  return call<void>(
+    TAURI_COMMAND.CLEAR_CLIPBOARD_STATISTICS,
+    "commands:labels.loadStorageStats",
+  );
+};
+
+/** 存储占用分项（S03）。 */
+export interface StorageBreakdown {
+  databaseBytes: number;
+  originImagesBytes: number;
+  thumbnailBytes: number;
+  appIconsBytes: number;
+  fileIconsBytes: number;
+  otherResourcesBytes: number;
+}
+
+/** 读取存储分项占用（只读，不执行清理）。 */
+export const getStorageBreakdown = () => {
+  return call<StorageBreakdown>(
+    TAURI_COMMAND.GET_STORAGE_BREAKDOWN,
+    "commands:labels.loadStorageStats",
+  );
+};
+
+/** 数据库收缩（独立维护动作）：VACUUM 回收空间，耗时与库大小相关。 */
+export const vacuumDatabase = () => {
+  return call<void>(
+    TAURI_COMMAND.VACUUM_DATABASE,
+    "commands:labels.loadStorageStats",
+  );
+};
+
+/** 合并文本清理选项（F01）。 */
+export interface TextCleanup {
+  trim: boolean;
+  dropBlankLines: boolean;
+  dedupLines: boolean;
+  case?: "lower" | "upper" | null;
+  formatJson: boolean;
+}
+
+/** 合并复制结果（F01）。 */
+export interface MergeResult {
+  text: string;
+  mergedCount: number;
+  skippedCount: number;
+  jsonFormatFailed: boolean;
+}
+
+/**
+ * 合并多选记录的文本并写回系统剪贴板：顺序 = ids；分隔符 newline/space/comma/自定义。
+ * 文本类取正文，图片取 OCR 文本，文件类跳过并在结果中说明。
+ */
+export const mergeClipboardItemsToText = (
+  input: BatchOperationInput,
+  separator?: string,
+  cleanup?: Partial<TextCleanup>,
+) => {
+  return call<MergeResult>(
+    TAURI_COMMAND.MERGE_CLIPBOARD_ITEMS_TO_TEXT,
+    "commands:labels.mergeCopy",
+    {
+      input: {
+        cleanup: {
+          dedupLines: false,
+          dropBlankLines: false,
+          formatJson: false,
+          trim: false,
+          ...cleanup,
+        },
+        excludedIds: input.excludedIds ?? null,
+        ids: input.ids ?? null,
+        selectionSessionId: input.selectionSessionId ?? null,
+        separator: separator ?? "newline",
+      },
+    },
+  );
+};
+
+/** 手动对历史图片执行 OCR（F03）：走有界队列与敏感检测边界。 */
+export const recognizeClipboardImage = (itemId: string) => {
+  return call<void>(
+    TAURI_COMMAND.RECOGNIZE_CLIPBOARD_IMAGE,
+    "commands:labels.ocr",
+    {
+      itemId,
+    },
+  );
+};
+/** 撤销指定删除操作，返回已恢复及需要重试的记录数。 */
+export const undoClipboardDelete = (recoveryId: string) => {
+  return call<{ failedCount: number; restoredCount: number }>(
+    TAURI_COMMAND.UNDO_CLIPBOARD_DELETE,
+    "commands:labels.undoClipboardDelete",
+    { recoveryId },
+  );
+};
+
+/** 回收站列表行（管理界面展示；正文不回传）。 */
+export interface RecycleItemRow {
+  id: string;
+  kind: ClipboardKind;
+  subKind: ClipboardSubKind | null;
+  summary: string | null;
+  size: number | null;
+  deletedAt: string;
+}
+
+/** 回收站分页结果。 */
+export interface RecycleListResult {
+  rows: RecycleItemRow[];
+  total: number;
+}
+
+/** 分页列出回收站条目（新 → 旧）。 */
+export const listRecycleItems = (page: number, pageSize: number) => {
+  return call<RecycleListResult>(
+    TAURI_COMMAND.LIST_RECYCLE_ITEMS,
+    "commands:labels.recycleBin",
+    { page, pageSize },
+  );
+};
+
+/** 从回收站恢复一条；条目已失效时返回 false。 */
+export const restoreRecycleItem = (id: string) => {
+  return call<boolean>(
+    TAURI_COMMAND.RESTORE_RECYCLE_ITEM,
+    "commands:labels.recycleBin",
+    { id },
+  );
+};
+
+/** 彻底删除回收条目；`clear = true` 时清空全部，否则删除指定 id。 */
+export const purgeRecycleItems = (ids: string[], clear: boolean) => {
+  return call<number>(
+    TAURI_COMMAND.PURGE_RECYCLE_ITEMS,
+    "commands:labels.recycleBin",
+    { clear, ids },
+  );
+};
+
+/** 为单条设置 / 取消到期（F07）；到期由 Rust 调度删除。 */
+export const setClipboardItemExpiry = (
+  id: string,
+  expiresAt: string | null,
+) => {
+  return call<void>(
+    TAURI_COMMAND.SET_CLIPBOARD_ITEM_EXPIRY,
+    "commands:labels.saveItemExpiry",
+    { expiresAt, id },
+  );
+};
+
+/** 手动触发一次到期检查。 */
+export const processExpiredClipboardItems = () => {
+  return call<{ removed: number }>(
+    TAURI_COMMAND.PROCESS_EXPIRED_CLIPBOARD_ITEMS,
+    "commands:labels.delete",
+  );
+};
+
+export const getClipboardEditableText = (id: string) => {
+  return call<string | null>(
+    TAURI_COMMAND.GET_CLIPBOARD_EDITABLE_TEXT,
+    "commands:labels.loadEditableText",
+    { id },
+  );
+};
+
+export const updateClipboardItemContent = (
+  id: string,
+  content: string,
+  subKind?: string | null,
+  codeLanguage?: string | null,
+) => {
+  return call<ClipboardItem>(
+    TAURI_COMMAND.UPDATE_CLIPBOARD_ITEM_CONTENT,
+    "commands:labels.saveContent",
+    {
+      codeLanguage: codeLanguage ?? null,
+      content,
+      id,
+      subKind: subKind ?? null,
+    },
+  );
+};
+
+export const getDeviceTransfer = () => {
+  return call<DeviceTransferView>(
+    TAURI_COMMAND.GET_DEVICE_TRANSFER,
+    "commands:labels.loadDeviceTransfer",
+  );
+};
+
+export const saveDeviceTransferPreferences = (
+  preferences: DeviceTransferPreferences,
+) => {
+  return call<DeviceTransferView>(
+    TAURI_COMMAND.SAVE_DEVICE_TRANSFER_PREFERENCES,
+    "commands:labels.saveDeviceTransfer",
+    { preferences },
+  );
+};
+
+export const saveDeviceTransferPeer = (input: DeviceTransferPeerInput) => {
+  return call<DeviceTransferView>(
+    TAURI_COMMAND.SAVE_DEVICE_TRANSFER_PEER,
+    "commands:labels.saveDeviceTransfer",
+    { input },
+  );
+};
+
+export const removeDeviceTransferPeer = (id: string) => {
+  return call<DeviceTransferView>(
+    TAURI_COMMAND.REMOVE_DEVICE_TRANSFER_PEER,
+    "commands:labels.saveDeviceTransfer",
+    { id },
+  );
+};
+
+export const copyDeviceTransferDetails = (token: boolean, pairing = false) => {
+  return call<void>(
+    TAURI_COMMAND.COPY_DEVICE_TRANSFER_DETAILS,
+    "commands:labels.copyDeviceTransfer",
+    { pairing, token },
+  );
+};
+
+export const parseDeviceTransferPairing = (text: string) => {
+  return call<DeviceTransferPairing>(
+    TAURI_COMMAND.PARSE_DEVICE_TRANSFER_PAIRING,
+    "commands:labels.parseDevicePairing",
+    { text },
+  );
+};
+
+export const checkDeviceTransferItem = (itemId: string) => {
+  return call<void>(TAURI_COMMAND.CHECK_DEVICE_TRANSFER_ITEM, null, { itemId });
+};
+
+export const retryDeviceTransfer = (id: string) => {
+  return call<DeviceTransferActivity>(
+    TAURI_COMMAND.RETRY_DEVICE_TRANSFER,
+    "commands:labels.sendDeviceTransfer",
+    { id },
+  );
+};
+
+export const openDeviceTransferFiles = () => {
+  return call<void>(
+    TAURI_COMMAND.OPEN_DEVICE_TRANSFER_FILES,
+    "commands:labels.openDeviceFiles",
+  );
+};
+
+export const sendDeviceTransfer = (
+  peerId: string,
+  itemId: string | null = null,
+) => {
+  return call<DeviceTransferActivity>(
+    TAURI_COMMAND.SEND_DEVICE_TRANSFER,
+    "commands:labels.sendDeviceTransfer",
+    { itemId, peerId },
+  );
+};
+
+export type SyncConfigKind = CloudProvider | "deviceTransfer";
+
+export const exportSyncConfig = (
+  kind: SyncConfigKind,
+  path: string,
+  password: string,
+) => {
+  return call<void>(
+    TAURI_COMMAND.EXPORT_SYNC_CONFIG,
+    "commands:labels.exportSyncConfig",
+    { kind, password, path },
+  );
+};
+
+export const importSyncConfig = (
+  kind: SyncConfigKind,
+  path: string,
+  password: string,
+  restoreCloudSettings: boolean,
+) => {
+  return call<void>(
+    TAURI_COMMAND.IMPORT_SYNC_CONFIG,
+    "commands:labels.importSyncConfig",
+    { kind, password, path, restoreCloudSettings },
+  );
+};
+
+export interface S3BackupConfigInput {
+  accessKeyId: string;
+  backupPassword: string;
+  bucket: string;
+  endpoint: string;
+  intervalHours: number;
+  prefix: string;
+  /** 云端 provider：`"s3"`（默认）或 `"webdav"`。 */
+  provider: string;
+  region: string;
+  retentionCount: number;
+  secretAccessKey: string;
+  syncIntervalHours: number;
+  webdavPassword: string;
+  webdavUrl: string;
+  webdavUsername: string;
+}
+
+export interface S3ConfigView {
+  automation: CloudAutomationView;
+  lastBackupAttemptAt: string | null;
+  configured: boolean;
+  provider: CloudProvider;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  webdavUrl: string;
+  webdavUsername: string;
+  retentionCount: number;
+  intervalHours: number;
+  lastBackupAt: string | null;
+  lastBackupFailed: boolean;
+  hasAccessKey: boolean;
+  hasSecretKey: boolean;
+  hasWebdavPassword: boolean;
+  hasPassword: boolean;
+  syncIntervalHours: number;
+  lastSyncAt: string | null;
+  lastSyncFailed: boolean;
+  lastSyncAttemptAt: string | null;
+  /** 上次同步失败的可读原因；与 `SyncStatusView.lastSyncError` 同源。 */
+  lastSyncError: string | null;
+  syncScope: CloudSyncScope;
+  s3Ready: boolean;
+  webdavReady: boolean;
+  targetSettings: Record<CloudProvider, CloudOptionsView>;
+  syncRunning: boolean;
+  lastSyncSummary: SyncSummary | null;
+}
+
+export interface S3RemoteBackup {
+  mode: SnapshotMode;
+  fileName: string;
+  size: number;
+  lastModified: string;
+  device: string | null;
+}
+
+export const getS3BackupConfig = () => {
+  return call<S3ConfigView>(
+    TAURI_COMMAND.GET_S3_BACKUP_CONFIG,
+    "commands:labels.loadS3Config",
+  );
+};
+
+export const setS3BackupConfig = (config: S3BackupConfigInput) => {
+  return call<void>(
+    TAURI_COMMAND.SET_S3_BACKUP_CONFIG,
+    "commands:labels.saveS3Config",
+    { patch: config },
+  );
+};
+
+export const updateCloudSync = (change: CloudSyncChange) => {
+  return call<S3ConfigView>(
+    TAURI_COMMAND.UPDATE_CLOUD_SYNC,
+    "commands:labels.saveCloudSync",
+    { change },
+  );
+};
+
+export const testCloudSyncConnection = (connection: CloudConnection) => {
+  return call<number>(
+    TAURI_COMMAND.TEST_CLOUD_SYNC_CONNECTION,
+    "commands:labels.testCloudSync",
+    { connection },
+  );
+};
+
+export const clearS3BackupConfig = (provider: CloudProvider) => {
+  return call<void>(
+    TAURI_COMMAND.CLEAR_S3_BACKUP_CONFIG,
+    "commands:labels.saveS3Config",
+    { provider },
+  );
+};
+
+export const testS3Connection = (config: S3BackupConfigInput) => {
+  return call<number>(
+    TAURI_COMMAND.TEST_S3_CONNECTION,
+    "commands:labels.testS3",
+    { config },
+  );
+};
+
+/** `s3://progress` 事件负载；`opId` 绑定发起方任务，旧任务事件可被过滤。 */
+export interface S3ProgressPayload {
+  stage: string;
+  progress: number | null;
+  opId?: string | null;
+}
+
+/**
+ * 立即备份。`opId` 由调用方生成并透传到全部进度事件，
+ * 前端据此过滤掉旧任务的进度。
+ */
+export const s3BackupNow = (opId: string, plan: SnapshotPlan) => {
+  return call<{ fileName: string; totalBytes: number }>(
+    TAURI_COMMAND.S3_BACKUP_NOW,
+    "commands:labels.s3Backup",
+    { opId, plan },
+  );
+};
+
+export const uploadCloudPreferences = (provider: CloudProvider) => {
+  return call<void>(
+    TAURI_COMMAND.UPLOAD_CLOUD_PREFERENCES,
+    "commands:labels.uploadCloudPreferences",
+    { provider },
+  );
+};
+
+export const previewCloudPreferences = (provider: CloudProvider) => {
+  return call<CloudPreferencesPreview>(
+    TAURI_COMMAND.PREVIEW_CLOUD_PREFERENCES,
+    "commands:labels.previewCloudPreferences",
+    { provider },
+  );
+};
+
+export const applyCloudPreferences = (
+  provider: CloudProvider,
+  revision: string,
+  sections: CloudPreferenceSection[],
+) => {
+  return call<void>(
+    TAURI_COMMAND.APPLY_CLOUD_PREFERENCES,
+    "commands:labels.applyCloudPreferences",
+    { provider, revision, sections },
+  );
+};
+
+/** 百度 OCR 配置状态；敏感凭据不外露，只有是否已配置。 */
+export interface BaiduOcrConfigView {
+  configured: boolean;
+}
+
+export const getBaiduOcrConfig = () => {
+  return call<BaiduOcrConfigView>(
+    TAURI_COMMAND.GET_BAIDU_OCR_CONFIG,
+    "commands:labels.loadBaiduOcrConfig",
+  );
+};
+
+/**
+ * 保存百度 OCR 凭据；空串字段保留旧值。
+ */
+export const setBaiduOcrConfig = (apiKey: string, secretKey: string) => {
+  return call<void>(
+    TAURI_COMMAND.SET_BAIDU_OCR_CONFIG,
+    "commands:labels.saveBaiduOcrConfig",
+    { apiKey, secretKey },
+  );
+};
+
+/**
+ * 测试百度 OCR 凭据（换取 access_token）；传空值时验证已存凭据。
+ */
+export const testBaiduOcrConnection = (apiKey?: string, secretKey?: string) => {
+  return call<void>(
+    TAURI_COMMAND.TEST_BAIDU_OCR_CONNECTION,
+    "commands:labels.testBaiduOcr",
+    { apiKey: apiKey ?? "", secretKey: secretKey ?? "" },
+  );
+};
+
+/**
+ * 清空百度 OCR 凭据（断开云端识别）。
+ */
+export const clearBaiduOcrConfig = () => {
+  return call<void>(
+    TAURI_COMMAND.CLEAR_BAIDU_OCR_CONFIG,
+    "commands:labels.saveBaiduOcrConfig",
+  );
+};
+
+/** 智谱 OCR 配置状态；敏感凭据不外露，只有是否已配置。 */
+export interface ZhipuOcrConfigView {
+  configured: boolean;
+}
+
+export const getZhipuOcrConfig = () => {
+  return call<ZhipuOcrConfigView>(
+    TAURI_COMMAND.GET_ZHIPU_OCR_CONFIG,
+    "commands:labels.loadZhipuOcrConfig",
+  );
+};
+
+/**
+ * 保存智谱 OCR API Key；空串视为清空。
+ */
+export const setZhipuOcrConfig = (apiKey: string) => {
+  return call<void>(
+    TAURI_COMMAND.SET_ZHIPU_OCR_CONFIG,
+    "commands:labels.saveZhipuOcrConfig",
+    { apiKey },
+  );
+};
+
+/**
+ * 测试智谱 API Key；传空值时验证已存凭据。
+ */
+export const testZhipuOcrConnection = (apiKey?: string) => {
+  return call<void>(
+    TAURI_COMMAND.TEST_ZHIPU_OCR_CONNECTION,
+    "commands:labels.testZhipuOcr",
+    { apiKey: apiKey ?? "" },
+  );
+};
+
+/**
+ * 清空智谱 OCR 凭据（断开云端识别）。
+ */
+export const clearZhipuOcrConfig = () => {
+  return call<void>(
+    TAURI_COMMAND.CLEAR_ZHIPU_OCR_CONFIG,
+    "commands:labels.saveZhipuOcrConfig",
+  );
+};
+
+/** 一次增量同步的统计。 */
+export interface SyncSummary {
+  filesUnavailable: number;
+  pulledFileArchives: number;
+  pushedFileArchives: number;
+  pushedItems: number;
+  pushedTombstones: number;
+  pulledItems: number;
+  appliedTombstones: number;
+  pulledImages: number;
+}
+
+/** `syncNow` 结果：`busy = true` 表示已有一轮同步在途，本次未执行任何动作。 */
+export interface SyncNowResult {
+  busy: boolean;
+  summary: SyncSummary;
+}
+
+/**
+ * 立即增量同步：推送本机变更并拉取合并其它设备的变更。
+ * 手动与定时共用互斥状态；在途时返回 `busy` 而不是报错。
+ */
+export const syncClipboardNow = () => {
+  return call<SyncNowResult>(
+    TAURI_COMMAND.SYNC_CLIPBOARD_NOW,
+    "commands:labels.syncClipboard",
+  );
+};
+
+export const listS3Backups = () => {
+  return call<S3RemoteBackup[]>(
+    TAURI_COMMAND.LIST_S3_BACKUPS,
+    "commands:labels.listS3Backups",
+  );
+};
+
+/**
+ * 恢复远端备份。`opId` 由调用方生成并透传到全部进度事件，
+ * 前端据此过滤掉旧任务的进度（旧任务事件不关新弹窗）。
+ */
+export const restoreS3Backup = (
+  fileName: string,
+  strategy: BackupImportStrategy,
+  opId: string,
+  restoreSettings: boolean,
+) => {
+  return call<ImportHistoryBackupResult>(
+    TAURI_COMMAND.RESTORE_S3_BACKUP,
+    "commands:labels.s3Restore",
+    {
+      fileName,
+      opId,
+      restoreSettings,
+      strategy,
+    },
+  );
+};
+
+export const deleteS3Backup = (fileName: string) => {
+  return call<void>(
+    TAURI_COMMAND.DELETE_S3_BACKUP,
+    "commands:labels.s3Delete",
+    { fileName },
+  );
+};
+
+/**
+ * 收藏手动排序：提交拖拽后的完整顺序（id 从上到下），Rust 按步长整体重排。
+ */
+export const updateClipboardFavoriteOrder = (orderedIds: string[]) => {
+  return call<void>(
+    TAURI_COMMAND.UPDATE_CLIPBOARD_FAVORITE_ORDER,
+    "commands:labels.saveFavoriteOrder",
+    { orderedIds },
+  );
+};
+
+export const runClipboardCommand = (id: string) => {
+  return call<void>(
+    TAURI_COMMAND.RUN_CLIPBOARD_COMMAND,
+    "commands:labels.runCommand",
+    {
+      id,
+    },
+  );
+};
+
+export const pasteText = (text: string) => {
+  return call<void>(
+    TAURI_COMMAND.PASTE_TEXT,
+    "commands:labels.pasteSelection",
+    {
+      text,
+    },
+  );
+};
+
 export const pasteClipboardItem = (id: string, plain: boolean) => {
   return call<void>(
     TAURI_COMMAND.PASTE_CLIPBOARD_ITEM,
@@ -1089,15 +2170,15 @@ export const deleteClipboardItem = async (
   id: string,
   isFavorite: boolean,
   isPinned: boolean,
-): Promise<boolean> => {
+): Promise<{ recoveryId: string | null } | null> => {
   const contentSettings = settingsState.clipboard?.content;
 
   if (isFavorite && !(contentSettings?.deleteFavoriteItems ?? false)) {
-    return false;
+    return null;
   }
 
   if (isPinned && !(contentSettings?.deletePinnedItems ?? false)) {
-    return false;
+    return null;
   }
 
   const needConfirm =
@@ -1119,18 +2200,183 @@ export const deleteClipboardItem = async (
       });
     });
 
-    if (!ok) return false;
+    if (!ok) return null;
   }
 
-  await call<void>(
+  const recoveryId = await call<string | null>(
     TAURI_COMMAND.DELETE_CLIPBOARD_ITEM,
     "commands:labels.delete",
     { id },
   );
 
-  getMessageApi().success(i18n.t("commands:messages.deleted"));
+  if (!recoveryId) {
+    getMessageApi().success(i18n.t("commands:messages.deleted"));
+  }
 
-  return true;
+  return { recoveryId };
+};
+
+/**
+ * 批量操作结果（后端契约）：失败与剩余互斥，分项之和等于请求数。
+ * `remainingIds` 为未执行目标，以剩余集合重试不会重复已成功批次。
+ */
+export interface BatchOperationResult {
+  requestedCount: number;
+  succeededCount: number;
+  skippedProtectedCount: number;
+  missingCount: number;
+  failedCount: number;
+  remainingCount: number;
+  status: "completed" | "partial" | "failed";
+  remainingIds: string[];
+  recoveryId?: string;
+}
+
+/** 批量命令目标来源：显式 ID 集合，或「全选筛选结果」的选择会话 + 少量排除。 */
+export interface BatchOperationInput {
+  ids?: string[];
+  selectionSessionId?: string;
+  excludedIds?: string[];
+}
+
+/** 统计批量操作结果的删除类文案（含部分成功与剩余提示）。 */
+function notifyBatchDeleteResult(result: BatchOperationResult) {
+  if (result.remainingCount > 0) {
+    getMessageApi().warning(
+      i18n.t("commands:messages.batchDeletedPartial", {
+        count: result.succeededCount,
+        remaining: result.remainingCount,
+      }),
+    );
+    return;
+  }
+
+  if (result.skippedProtectedCount > 0) {
+    getMessageApi().success(
+      i18n.t("commands:messages.batchDeletedWithSkipped", {
+        count: result.succeededCount,
+        skipped: result.skippedProtectedCount,
+      }),
+    );
+    return;
+  }
+
+  getMessageApi().success(
+    i18n.t("commands:messages.batchDeleted", {
+      count: result.succeededCount,
+    }),
+  );
+}
+
+/**
+ * 批量删除条目（多选）。目标可以是显式 ID 集合或选择会话；保护条件在
+ * 最终 DELETE 内由后端校验，逐批事务提交，中途失败返回部分成功与剩余集合。
+ * `confirmCount` 由调用方给出（会话模式为「总数 - 排除数」），确认弹窗使用。
+ * 命令不广播事件，调用方按返回结果刷新；取消确认返回 null。
+ */
+export const deleteClipboardItems = async (
+  input: BatchOperationInput,
+  confirmCount: number,
+): Promise<BatchOperationResult | null> => {
+  if (confirmCount <= 0) return null;
+
+  const contentSettings = settingsState.clipboard?.content;
+
+  if (contentSettings?.deleteConfirm ?? true) {
+    const ok = await new Promise<boolean>((resolve) => {
+      getModalApi().confirm({
+        cancelText: i18n.t("common:actions.cancel"),
+        centered: true,
+        content: i18n.t("commands:batchDeleteConfirm.content", {
+          count: confirmCount,
+        }),
+        okButtonProps: { danger: true },
+        okText: i18n.t("common:actions.delete"),
+        onCancel: () => resolve(false),
+        onOk: () => resolve(true),
+        title: i18n.t("commands:batchDeleteConfirm.title"),
+      });
+    });
+
+    if (!ok) return null;
+  }
+
+  const result = await call<BatchOperationResult>(
+    TAURI_COMMAND.DELETE_CLIPBOARD_ITEMS,
+    "commands:labels.delete",
+    {
+      excludedIds: input.excludedIds ?? null,
+      ids: input.ids ?? null,
+      selectionSessionId: input.selectionSessionId ?? null,
+    },
+  );
+
+  if (
+    !result.recoveryId ||
+    result.remainingCount > 0 ||
+    result.skippedProtectedCount > 0
+  ) {
+    notifyBatchDeleteResult(result);
+  }
+
+  return result;
+};
+
+/**
+ * 批量收藏 / 取消收藏（多选）。目标来源与删除一致；后端内部分批。
+ * 命令不广播事件，调用方按返回计数刷新。
+ */
+export const setClipboardItemsFavorite = async (
+  input: BatchOperationInput,
+  favorite: boolean,
+) => {
+  const affected = await call<number>(
+    TAURI_COMMAND.SET_CLIPBOARD_ITEMS_FAVORITE,
+    "commands:labels.batchFavorite",
+    {
+      excludedIds: input.excludedIds ?? null,
+      favorite,
+      ids: input.ids ?? null,
+      selectionSessionId: input.selectionSessionId ?? null,
+    },
+  );
+
+  getMessageApi().success(
+    i18n.t(
+      favorite
+        ? "commands:messages.batchFavorited"
+        : "commands:messages.batchUnfavorited",
+      { count: affected },
+    ),
+  );
+
+  return affected;
+};
+
+/**
+ * 批量移动分组（多选）；`groupId = null` 表示移出分组。目标来源与删除一致；
+ * 后端内部分批。命令不广播事件，调用方按返回计数刷新。
+ */
+export const setClipboardItemsGroup = async (
+  input: BatchOperationInput,
+  groupId: string | null,
+) => {
+  const affected = await call<number>(
+    TAURI_COMMAND.SET_CLIPBOARD_ITEMS_GROUP,
+    "commands:labels.batchMoveGroup",
+    {
+      excludedIds: input.excludedIds ?? null,
+      groupId,
+      ids: input.ids ?? null,
+      selectionSessionId: input.selectionSessionId ?? null,
+    },
+  );
+
+  getMessageApi().success(
+    i18n.t("commands:messages.batchMovedToGroup", { count: affected }),
+  );
+
+  return affected;
 };
 
 /**
@@ -1335,6 +2581,33 @@ export const setClipboardWindowEditing = async (editing: boolean) => {
 };
 
 /**
+ * 同步剪贴板面板是否处于多选模式。Windows 的键盘钩子据此决定 Ctrl+A 是面板的全选，
+ * 还是留给前台程序；macOS 没有键盘钩子，调用无副作用。
+ */
+export const setClipboardWindowBatchMode = async (active: boolean) => {
+  try {
+    await invoke<void>(TAURI_COMMAND.SET_CLIPBOARD_WINDOW_BATCH_MODE, {
+      active,
+    });
+  } catch (error) {
+    log.error("set clipboard window batch mode failed", toAppError(error));
+  }
+};
+
+/**
+ * 同步 Windows 卡片文字选区的状态，供不夺焦窗口的键盘钩子判断是否接管 Ctrl+V。
+ */
+export const setClipboardWindowTextSelection = async (active: boolean) => {
+  try {
+    await invoke<void>(TAURI_COMMAND.SET_CLIPBOARD_WINDOW_TEXT_SELECTION, {
+      active,
+    });
+  } catch (error) {
+    log.error("set clipboard window text selection failed", toAppError(error));
+  }
+};
+
+/**
  * 打开或重定向剪贴板系统级预览 overlay。
  * `anchor` 是剪贴板窗口 webview client 坐标中的列表项矩形。
  */
@@ -1357,6 +2630,15 @@ export const closeClipboardPreview = () => {
     TAURI_COMMAND.CLOSE_CLIPBOARD_PREVIEW,
     "commands:labels.closePreview",
   );
+};
+
+/** 让原生窗口显示刚刚提交到 DOM 的预览请求。 */
+export const clipboardPreviewRendered = async (requestId: number) => {
+  try {
+    await invoke<void>(TAURI_COMMAND.CLIPBOARD_PREVIEW_RENDERED, { requestId });
+  } catch (error) {
+    log.warn("preview render acknowledgement failed", toAppError(error));
+  }
 };
 
 /**
@@ -1406,6 +2688,7 @@ export const popupClipboardItemMenu = (
   isFavorite: boolean,
   isPinned: boolean,
   hasNote: boolean,
+  position?: { x: number; y: number },
 ) => {
   return call<void>(
     TAURI_COMMAND.POPUP_CLIPBOARD_ITEM_MENU,
@@ -1418,9 +2701,19 @@ export const popupClipboardItemMenu = (
         isFavorite,
         isPinned,
         itemId,
+        position,
       },
     },
   );
+};
+
+/** Reveal only the menu whose rows have committed in the calling webview. */
+export const contextMenuRendered = async (requestId: number) => {
+  try {
+    await invoke<void>(TAURI_COMMAND.CONTEXT_MENU_RENDERED, { requestId });
+  } catch (error) {
+    log.warn("context menu render acknowledgement failed", toAppError(error));
+  }
 };
 
 /**

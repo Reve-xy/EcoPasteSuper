@@ -1,12 +1,23 @@
 use anyhow::Context;
 use sqlx::SqlitePool;
 
-use crate::core::Result;
+use crate::core::{AppError, Result};
 use crate::db::models::ClipboardGroup;
 
 const LIST_GROUPS_SQL: &str =
-    "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at FROM clipboard_groups \
+    "SELECT id, name, icon, is_hidden, retention_days, sort_order, created_at, updated_at FROM clipboard_groups \
      ORDER BY sort_order ASC, created_at ASC";
+
+const MAX_RETENTION_DAYS: u32 = 36_500;
+
+fn validate_retention_days(days: Option<u32>) -> Result<()> {
+    if days.is_some_and(|days| days > MAX_RETENTION_DAYS) {
+        return Err(AppError::Clipboard(format!(
+            "分组保留天数须在 0 至 {MAX_RETENTION_DAYS} 之间"
+        )));
+    }
+    Ok(())
+}
 
 /// 列出全部分组，按 `sort_order` 升序（同序时按 `created_at` 兜底，保证顺序稳定）。
 pub async fn list_groups(pool: &SqlitePool) -> Result<Vec<ClipboardGroup>> {
@@ -29,14 +40,16 @@ pub async fn next_group_sort_order(pool: &SqlitePool) -> Result<i64> {
 
 /// 新建分组。
 pub async fn insert_group(pool: &SqlitePool, group: &ClipboardGroup) -> Result<()> {
+    validate_retention_days(group.retention_days)?;
     sqlx::query(
-        "INSERT INTO clipboard_groups (id, name, icon, is_hidden, sort_order, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO clipboard_groups (id, name, icon, is_hidden, retention_days, sort_order, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(group.id.as_str())
     .bind(group.name.as_str())
     .bind(group.icon.as_str())
     .bind(group.is_hidden)
+    .bind(group.retention_days)
     .bind(group.sort_order)
     .bind(group.created_at)
     .bind(group.updated_at)
@@ -53,14 +66,17 @@ pub async fn update_group(
     name: &str,
     icon: &str,
     is_hidden: bool,
+    retention_days: Option<u32>,
 ) -> Result<()> {
+    validate_retention_days(retention_days)?;
     let now = chrono::Utc::now();
     sqlx::query(
-        "UPDATE clipboard_groups SET name = ?, icon = ?, is_hidden = ?, updated_at = ? WHERE id = ?",
+        "UPDATE clipboard_groups SET name = ?, icon = ?, is_hidden = ?, retention_days = ?, updated_at = ? WHERE id = ?",
     )
         .bind(name)
         .bind(icon)
         .bind(is_hidden)
+        .bind(retention_days)
         .bind(now)
         .bind(id)
         .execute(pool)
@@ -120,6 +136,7 @@ mod tests {
             name: format!("name-{id}"),
             icon: "i-lets-icons:folder".to_owned(),
             is_hidden: false,
+            retention_days: None,
             sort_order,
             created_at: ts,
             updated_at: ts,
@@ -158,7 +175,7 @@ mod tests {
         let pool = memory_pool().await;
         insert_group(&pool, &sample_group("g", 0)).await.unwrap();
 
-        update_group(&pool, "g", "renamed", "i-lets-icons:star", true)
+        update_group(&pool, "g", "renamed", "i-lets-icons:star", true, Some(7))
             .await
             .unwrap();
 
@@ -166,6 +183,7 @@ mod tests {
         assert_eq!(group.name, "renamed");
         assert_eq!(group.icon, "i-lets-icons:star");
         assert!(group.is_hidden);
+        assert_eq!(group.retention_days, Some(7));
     }
 
     #[tokio::test]
@@ -200,6 +218,7 @@ mod tests {
             id: "i".to_owned(),
             kind: ClipboardKind::Text,
             sub_kind: None,
+            code_language: None,
             group_id: Some("g".to_owned()),
             source_app_id: None,
             content: "content".to_owned(),
@@ -211,6 +230,7 @@ mod tests {
             width: None,
             height: None,
             use_count: 1,
+            favorite_order: None,
             is_favorite: false,
             is_pinned: false,
             is_sensitive: false,
@@ -218,6 +238,8 @@ mod tests {
             note: None,
             created_at: ts,
             updated_at: ts,
+            sync_rev: None,
+            expires_at: None,
             source_app_name: None,
             source_app_icon_file: None,
             source_app_icon_path: None,

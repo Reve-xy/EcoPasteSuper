@@ -3,17 +3,28 @@ pub(super) mod position;
 pub mod preview;
 mod state;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "windows")]
+mod windows_input_focus;
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::HistoryPasteTarget;
 #[cfg(target_os = "macos")]
 pub use macos::handle_reopen;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::HistoryPasteTarget;
 pub use state::WindowStateStore;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::HistoryPasteTarget;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
 
@@ -25,6 +36,9 @@ pub const PREFERENCE_WINDOW_LABEL: &str = "preference";
 pub const CLIPBOARD_PREVIEW_WINDOW_LABEL: &str = "clipboard-preview";
 pub const ONBOARDING_WINDOW_LABEL: &str = "onboarding";
 pub const UPDATE_WINDOW_LABEL: &str = "update";
+
+const WEBVIEW_READY_TIMEOUT: Duration = Duration::from_secs(2);
+const WEBVIEW_READY_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// 偏好页定位高亮事件。前端收到后切到目标设置项所在分类并滚动高亮。
 const PREFERENCE_HIGHLIGHT_EVENT: &str = "preference://highlight-setting";
@@ -48,6 +62,22 @@ struct PreferenceHighlightPayload {
 static CLIPBOARD_WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 /// 剪贴板窗口自动隐藏的临时暂停状态，用于系统文件选择等会短暂转移焦点的原生交互。
 static CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static CLIPBOARD_WINDOW_AUTO_HIDE_GUARDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Holds auto-hide across a native interaction that can temporarily move focus.
+pub struct ClipboardAutoHideGuard(());
+
+impl Drop for ClipboardAutoHideGuard {
+    fn drop(&mut self) {
+        CLIPBOARD_WINDOW_AUTO_HIDE_GUARDS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Suspends auto-hide for this caller without releasing any other active suspension.
+pub fn suspend_clipboard_window_auto_hide() -> ClipboardAutoHideGuard {
+    CLIPBOARD_WINDOW_AUTO_HIDE_GUARDS.fetch_add(1, Ordering::Relaxed);
+    ClipboardAutoHideGuard(())
+}
 
 /// 返回用户是否显式固定剪贴板窗口；复制后隐藏等路径仍需读取这个用户态开关。
 pub fn is_clipboard_window_pinned() -> bool {
@@ -55,9 +85,11 @@ pub fn is_clipboard_window_pinned() -> bool {
 }
 
 /// 判断剪贴板窗口当前是否允许因失焦或外部点击自动隐藏。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn should_auto_hide_clipboard_window() -> bool {
     !CLIPBOARD_WINDOW_PINNED.load(Ordering::Relaxed)
         && !CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED.load(Ordering::Relaxed)
+        && CLIPBOARD_WINDOW_AUTO_HIDE_GUARDS.load(Ordering::Relaxed) == 0
 }
 
 /// 设置用户控制的剪贴板窗口固定态。
@@ -74,7 +106,7 @@ pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Re
     #[cfg(target_os = "windows")]
     return windows::set_clipboard_window_editing(app_handle, editing);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = app_handle;
         let _ = editing;
@@ -107,6 +139,22 @@ pub(super) fn get_window(app_handle: &AppHandle, label: &str) -> Result<WebviewW
     app_handle
         .get_webview_window(label)
         .ok_or_else(|| anyhow::anyhow!("window not found: {label}").into())
+}
+
+/// 等待按需重建的窗口可以处理原生操作，已就绪的窗口只探测一次。
+pub(crate) async fn wait_for_webview_usable(window: &WebviewWindow) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + WEBVIEW_READY_TIMEOUT;
+    loop {
+        match window.scale_factor() {
+            Ok(_) => return Ok(()),
+            Err(err) if tokio::time::Instant::now() >= deadline => {
+                return Err(
+                    anyhow::anyhow!("WebView {} is not ready: {err}", window.label()).into(),
+                );
+            }
+            Err(_) => tokio::time::sleep(WEBVIEW_READY_POLL_INTERVAL).await,
+        }
+    }
 }
 
 pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
@@ -142,9 +190,35 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     let result = macos::show_window(app_handle, label);
     #[cfg(target_os = "windows")]
     let result = windows::show_window(app_handle, label);
+    #[cfg(target_os = "linux")]
+    let result: Result<()> = (|| {
+        let window = get_window(app_handle, label)?;
+        if label == CLIPBOARD_WINDOW_LABEL {
+            if !window.is_visible().unwrap_or(false) {
+                HistoryPasteTarget::remember();
+            }
+            window.set_focusable(true).map_err(anyhow::Error::from)?;
+        }
+        window.show().map_err(anyhow::Error::from)?;
+        if crate::gnome_wayland::is_gnome_wayland() {
+            // Show may map the surface without granting keyboard focus in Wayland.
+            if let Err(err) = window.set_focus() {
+                log::debug!("request Wayland window focus failed: {err}");
+            }
+            if let Ok(title) = window.title() {
+                crate::gnome_wayland::focus_window(&title);
+            }
+            return Ok(());
+        }
+
+        window.set_focus().map_err(anyhow::Error::from)?;
+        Ok(())
+    })();
     if result.is_ok() && !delays_clipboard_visibility_event(label) {
         if label == CLIPBOARD_WINDOW_LABEL {
             preview::resume_after_clipboard_show();
+            #[cfg(target_os = "windows")]
+            crate::menu::context_window::warm_root(app_handle);
         }
         emit_visibility(app_handle, label, true);
         lifecycle::on_shown(app_handle, label);
@@ -171,6 +245,11 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     let result = macos::hide_window(app_handle, label);
     #[cfg(target_os = "windows")]
     let result = windows::hide_window(app_handle, label);
+    #[cfg(target_os = "linux")]
+    let result = get_window(app_handle, label)?
+        .hide()
+        .map_err(anyhow::Error::from)
+        .map_err(Into::into);
     if result.is_ok() {
         emit_visibility(app_handle, label, false);
         lifecycle::on_hidden(app_handle, label, "hide");
@@ -196,6 +275,11 @@ pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
     return macos::show_taskbar_icon(app_handle, visible);
     #[cfg(target_os = "windows")]
     return windows::show_taskbar_icon(app_handle, visible);
+    #[cfg(target_os = "linux")]
+    return get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?
+        .set_skip_taskbar(!visible)
+        .map_err(anyhow::Error::from)
+        .map_err(Into::into);
 }
 
 pub fn position_window(app_handle: &AppHandle, label: &str, pos: WindowPosition) -> Result<()> {
@@ -204,7 +288,7 @@ pub fn position_window(app_handle: &AppHandle, label: &str, pos: WindowPosition)
 }
 
 /// 剪贴板窗口显示前按设置应用窗口定位策略。
-/// 始终先调用 `restore_window_state` 恢复尺寸与合法位置（含越界 fallback）；
+/// 始终先调用 `restore_window_state` 应用固定尺寸 / 恢复其它窗口尺寸与合法位置（含越界 fallback）；
 /// 非 Remember 策略再由 `position_window` 覆盖位置。
 /// 平台 `show_window` 需要在主线程闭包里调用，避免 set_position 与 show 异步交错产生闪烁。
 fn apply_clipboard_window_layout(app_handle: &AppHandle) -> Result<()> {
@@ -280,15 +364,19 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
         PREFERENCE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preference".into()),
     )
-    .title("EcoPaste Preference")
+    .title("EcoPasteSuper Preference")
     .inner_size(960.0, 600.0)
-    .min_inner_size(960.0, 600.0)
+    // 侧栏固定占 224px；更窄时英文说明会被挤成竖排、右侧控件压住文字
+    .min_inner_size(680.0, 420.0)
     .center()
     .maximizable(false)
-    .skip_taskbar(true)
     .accept_first_mouse(true)
     .disable_drag_drop_handler()
     .visible(false);
+
+    #[cfg(target_os = "windows")]
+    let builder =
+        builder.additional_browser_args(crate::core::windows_args::ADDITIONAL_BROWSER_ARGS);
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -313,7 +401,7 @@ pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
         UPDATE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/update".into()),
     )
-    .title("EcoPaste Update")
+    .title("EcoPasteSuper Update")
     .inner_size(520.0, 230.0)
     .min_inner_size(520.0, 230.0)
     .center()
@@ -325,6 +413,10 @@ pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
     .decorations(true)
     .transparent(false)
     .visible(false);
+
+    #[cfg(target_os = "windows")]
+    let builder =
+        builder.additional_browser_args(crate::core::windows_args::ADDITIONAL_BROWSER_ARGS);
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -347,12 +439,12 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app_handle,
         ONBOARDING_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/onboarding".into()),
     )
-    .title("EcoPaste Onboarding")
+    .title("EcoPasteSuper Onboarding")
     .inner_size(900.0, 600.0)
     .center()
     .resizable(false)
@@ -361,9 +453,15 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
     .transparent(true)
     .accept_first_mouse(true)
     .disable_drag_drop_handler()
-    .visible(false)
-    .build()
-    .map_err(|err| anyhow::anyhow!("build onboarding window: {err}"))?;
+    .visible(false);
+
+    #[cfg(target_os = "windows")]
+    let builder =
+        builder.additional_browser_args(crate::core::windows_args::ADDITIONAL_BROWSER_ARGS);
+
+    builder
+        .build()
+        .map_err(|err| anyhow::anyhow!("build onboarding window: {err}"))?;
 
     Ok(())
 }

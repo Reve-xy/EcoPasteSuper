@@ -5,7 +5,7 @@ use tokio::sync::Mutex;
 
 use crate::core::Result;
 
-/// Holds the current SQLite pool and serializes hot replacement during backup overwrite import.
+/// Holds the current SQLite pool and serializes replacement during storage switches and restores.
 pub struct DatabaseState {
     pool: Mutex<SqlitePool>,
 }
@@ -33,6 +33,9 @@ impl DatabaseState {
         current.close().await;
         let next = replace().await?;
         *current = next;
+        // Readers of the replacement pool must not reuse counts from the previous database.
+        super::items::bump_write_epoch();
+
         Ok(())
     }
 }

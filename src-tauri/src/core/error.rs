@@ -5,6 +5,8 @@ use thiserror::Error;
 pub enum AppError {
     #[error("{0}")]
     Clipboard(String),
+    #[error("GitHub release access denied")]
+    GitHubUpdateAccess,
 
     #[error(transparent)]
     Other(#[from] anyhow::Error),
@@ -14,6 +16,7 @@ impl AppError {
     fn kind(&self) -> &'static str {
         match self {
             AppError::Clipboard(_) => "Clipboard",
+            AppError::GitHubUpdateAccess => "GitHubUpdateAccess",
             AppError::Other(_) => "Other",
         }
     }

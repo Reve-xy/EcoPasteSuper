@@ -1,7 +1,10 @@
 import { Progress } from "antd";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import type { FC, ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import type { FC, ReactNode, RefObject } from "react";
+import { useLayoutEffect, useRef } from "react";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
+import ScrollArea from "@/components/ScrollArea";
+import { useAppReducedMotion } from "@/hooks/useAppReducedMotion";
 import { cn } from "@/utils/cn";
 import { isMac } from "@/utils/is";
 import type { OnboardingStepDefinition } from "../types";
@@ -15,11 +18,25 @@ interface OnboardingShellProps {
   steps: OnboardingStepDefinition[];
 }
 
+/**
+ * 新步骤内容挂载时把内容区滚回顶部。
+ * 滚动容器跨步骤复用，不归零会把上一步滚到的位置带进下一步。
+ */
+const ResetScrollOnMount: FC<{ scroller: RefObject<HTMLDivElement | null> }> = (
+  props,
+) => {
+  useLayoutEffect(() => {
+    props.scroller.current?.scrollTo({ top: 0 });
+  }, [props.scroller]);
+
+  return null;
+};
+
 const OnboardingShell: FC<OnboardingShellProps> = (props) => {
   const { actions, activeIndex, activeStepId, children, direction, steps } =
     props;
-  const shouldReduceMotion = useReducedMotion();
-  const reduceMotion = shouldReduceMotion === true;
+  const reduceMotion = useAppReducedMotion();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const progress = Math.round(((activeIndex + 1) / steps.length) * 100);
   const contentVariants = reduceMotion
@@ -70,7 +87,7 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
                   initial={{ opacity: 0, y: direction > 0 ? 10 : -10 }}
                   key={`${activeIndex}`}
                   transition={{
-                    duration: reduceMotion ? 0.12 : 0.22,
+                    duration: reduceMotion ? 0 : 0.22,
                     ease: "easeOut",
                   }}
                 >
@@ -84,18 +101,27 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
           <LanguageSwitcher />
         </div>
 
-        <div className="relative z-1 flex min-h-0 flex-1 flex-col overflow-hidden px-10 pb-24">
+        {/*
+          窗口高度固定且不可拉伸：步骤内容超高时必须能滚动，否则靠下的设置项被底部按钮区盖住。
+          motion.div 保持确定高度（h-full）：撑满型步骤（内容自带内部滚动）依赖确定高度，
+          改成 min-h-full 会让它们按自然高度撑开。溢出与页脚避让由 OnboardingStepLayout 处理。
+          overflow-x-clip：进出场位移动画不该让滚动容器出现横向滚动范围。
+        */}
+        <ScrollArea
+          className="relative z-1 min-h-0 flex-1 px-10"
+          ref={scrollRef}
+        >
           <AnimatePresence initial={false} mode="wait">
             <motion.div
               animate={contentVariants.animate}
-              className="flex min-h-0 flex-1 flex-col"
+              className="flex h-full flex-col overflow-x-clip"
               exit={contentVariants.exit}
               initial={contentVariants.initial}
               key={activeStepId}
               transition={
                 reduceMotion
                   ? {
-                      duration: 0.14,
+                      duration: 0,
                       ease: "linear",
                     }
                   : {
@@ -104,10 +130,11 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
                     }
               }
             >
+              <ResetScrollOnMount scroller={scrollRef} />
               {children}
             </motion.div>
           </AnimatePresence>
-        </div>
+        </ScrollArea>
 
         {actions}
       </section>

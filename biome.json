@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.1/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "assist": {
     "actions": {
       "source": {
@@ -25,7 +25,13 @@
       "!src-tauri/.sqlx",
       "!src-tauri/gen",
       "!package.json",
-      "!pnpm-lock.yaml"
+      "!playwright",
+      "!pnpm-lock.yaml",
+      "!src/devMock",
+      "!**/*.md",
+      "!**/*.scss",
+      "!**/*.yaml",
+      "!**/*.yml"
     ]
   },
   "formatter": {
@@ -40,12 +46,6 @@
           "level": "error"
         },
         "noUnusedVariables": "error"
-      },
-      "nursery": {
-        "useSortedClasses": {
-          "fix": "safe",
-          "level": "error"
-        }
       },
       "preset": "recommended",
       "security": {
@@ -70,5 +70,10 @@
         "noExplicitAny": "off"
       }
     }
+  },
+  "vcs": {
+    "clientKind": "git",
+    "enabled": true,
+    "useIgnoreFile": true
   }
 }

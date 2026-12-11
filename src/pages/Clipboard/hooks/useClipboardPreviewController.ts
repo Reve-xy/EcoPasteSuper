@@ -1,3 +1,5 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { cursorPosition } from "@tauri-apps/api/window";
 import { useEventListener } from "ahooks";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +11,7 @@ import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
 import type { ClipboardItem } from "@/types/clipboard";
+import { isWin } from "@/utils/is";
 import { log } from "@/utils/log";
 import {
   clearHoverTimer,
@@ -52,6 +55,7 @@ export function useClipboardPreviewController(
   );
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
+  const hoverLeaveIdRef = useRef(0);
   const clipboardWindowVisibleRef = useRef(true);
   const previewSessionRef = useRef<PreviewSession | null>(null);
   const previewOpenRequestIdRef = useRef(0);
@@ -99,6 +103,7 @@ export function useClipboardPreviewController(
     return () => {
       clearHoverTimer(hoverTimerRef);
       clearHoverTimer(hoverHideTimerRef);
+      hoverLeaveIdRef.current += 1;
       pendingHoverTargetRef.current = null;
       if (keyboardPreviewFrameRef.current !== null) {
         window.cancelAnimationFrame(keyboardPreviewFrameRef.current);
@@ -244,15 +249,20 @@ export function useClipboardPreviewController(
   /**
    * Hover 离开单个卡片时进入准备隐藏状态；进入新卡片会取消隐藏。
    */
-  const handleItemPointerLeave = () => {
-    scheduleHoverHide("itemPointerLeave");
+  const handleItemPointerLeave = (event: ReactPointerEvent<HTMLDivElement>) => {
+    scheduleHoverHide(
+      "itemPointerLeave",
+      !(event.relatedTarget instanceof Node),
+    );
   };
 
   /**
    * 指针离开列表区域时结束 hover preview，卡片间移动只做 retarget。
    */
-  const handlePreviewAreaPointerLeave = () => {
-    scheduleHoverHide("hoverAreaLeave");
+  const handlePreviewAreaPointerLeave = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    scheduleHoverHide("hoverAreaLeave", !(event.relatedTarget instanceof Node));
   };
 
   /**
@@ -261,7 +271,7 @@ export function useClipboardPreviewController(
   const handleDocumentPointerOut = (event: PointerEvent) => {
     if (event.relatedTarget !== null) return;
 
-    scheduleHoverHide("documentPointerOut");
+    scheduleHoverHide("documentPointerOut", true);
   };
 
   useEventListener("pointerout", handleDocumentPointerOut, {
@@ -389,6 +399,7 @@ export function useClipboardPreviewController(
    * 取消等待中的 hover 隐藏缓冲。
    */
   const cancelHoverHide = () => {
+    hoverLeaveIdRef.current += 1;
     clearHoverTimer(hoverHideTimerRef);
   };
 
@@ -407,14 +418,37 @@ export function useClipboardPreviewController(
   /**
    * 鼠标离开剪贴板项后进入准备隐藏状态，短时间内进入新项会取消隐藏。
    */
-  const scheduleHoverHide = (reason: string) => {
+  const scheduleHoverHide = (reason: string, verifyPointer = false) => {
     cancelHoverPreview();
     cancelHoverHide();
 
-    if (previewSessionRef.current?.trigger !== "hover") return;
+    const session = previewSessionRef.current;
+    if (session?.trigger !== "hover") return;
 
-    hoverHideTimerRef.current = window.setTimeout(() => {
+    const leaveId = hoverLeaveIdRef.current;
+    hoverHideTimerRef.current = window.setTimeout(async () => {
       hoverHideTimerRef.current = null;
+
+      if (isWin && verifyPointer) {
+        // 首次显示另一个 WebView 时可能收到无 relatedTarget 的 pointerout。
+        try {
+          const [cursor, origin] = await Promise.all([
+            cursorPosition(),
+            getCurrentWebviewWindow().innerPosition(),
+          ]);
+          const scale = window.devicePixelRatio;
+          const target = document.elementFromPoint(
+            (cursor.x - origin.x) / scale,
+            (cursor.y - origin.y) / scale,
+          );
+          if (itemElementMapRef.current.get(session.itemId)?.contains(target))
+            return;
+        } catch (error) {
+          log.debug("read cursor for preview leave failed", error);
+        }
+      }
+
+      if (leaveId !== hoverLeaveIdRef.current) return;
       closeHoverPreview(reason);
     }, HOVER_HIDE_BUFFER_MS);
   };

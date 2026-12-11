@@ -36,6 +36,11 @@ pub fn detect_frontmost() -> Option<FrontmostApp> {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(super) fn clipboard_owner_path() -> Option<String> {
+    windows::clipboard_owner_path()
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{FrontmostApp, Platform};
@@ -95,10 +100,10 @@ mod windows {
     use winapi::um::processthreadsapi::OpenProcess;
     use winapi::um::winbase::QueryFullProcessImageNameW;
     use winapi::um::winnt::PROCESS_QUERY_LIMITED_INFORMATION;
-    use winapi::um::winuser::{GetForegroundWindow, GetWindowThreadProcessId};
+    use winapi::um::winuser::{GetClipboardOwner, GetForegroundWindow, GetWindowThreadProcessId};
 
     pub(super) fn detect() -> Option<FrontmostApp> {
-        let exe_path = unsafe { foreground_exe_path() }?;
+        let exe_path = unsafe { window_exe_path(GetForegroundWindow()) }?;
         // 自身写回事件依赖 WritebackGuard 的 content_hash 判定，这里不过滤自身——
         // 与 macOS 行为一致：哪怕拿到的是 EcoPaste 自己，guard 也会在下游 short-circuit。
         let name = Path::new(&exe_path)
@@ -116,8 +121,12 @@ mod windows {
         })
     }
 
-    unsafe fn foreground_exe_path() -> Option<String> {
-        let hwnd: HWND = GetForegroundWindow();
+    pub(super) fn clipboard_owner_path() -> Option<String> {
+        unsafe { window_exe_path(GetClipboardOwner()) }
+    }
+
+    /// 从前台窗口或剪贴板所有者窗口获取应用过滤需要的进程路径。
+    unsafe fn window_exe_path(hwnd: HWND) -> Option<String> {
         if hwnd.is_null() {
             return None;
         }

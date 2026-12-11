@@ -6,6 +6,7 @@ export type PreferenceTabId =
   | "reuse"
   | "workflow"
   | "shortcuts"
+  | "sync"
   | "data"
   | "about";
 
@@ -63,11 +64,11 @@ export type PreferenceControl =
     }
   | { type: "retention" }
   | { type: "text" }
+  | { type: "directory" }
   | { type: "shortcutRecorder" }
   | { type: "textarea" }
   | { type: "appExclusion" }
   | { type: "action"; danger?: boolean }
-  | { type: "sponsorQr" }
   | { type: "status" }
   | { type: "shortcutTags"; shortcuts: PreferenceShortcutTag[] };
 
@@ -83,10 +84,14 @@ export interface PreferenceSetting {
   value?: (settings: Settings) => SettingValue;
 }
 
+/**
+ * 提交设置变更。返回 `false` 表示用户取消了这次变更（例如拒绝立即清理历史的确认），
+ * 带草稿的控件据此把输入恢复成已保存的值；没有返回值视为已提交。
+ */
 export type PreferenceSettingChangeHandler = (
   setting: PreferenceSetting,
   value: SettingValue,
-) => Promise<void>;
+) => Promise<boolean | undefined>;
 
 export interface PreferenceSection {
   id: string;

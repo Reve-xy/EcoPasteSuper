@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { motion } from "motion/react";
-import type { FC } from "react";
+import { type FC, useId } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ChangeStorageLocationResult,
@@ -41,6 +41,7 @@ interface PreferenceSettingRowProps {
  */
 const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
   const { t } = useTranslation("preferences");
+  const labelId = useId();
   const {
     highlighted,
     highlightToken,
@@ -70,10 +71,10 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
       animate={{
         borderBottomWidth: collapsed ? 0 : 1,
         height: collapsed ? 0 : "auto",
-        minHeight: collapsed ? 0 : "3.875rem",
+        minHeight: collapsed ? 0 : "3.25rem",
         opacity: collapsed ? 0 : 1,
-        paddingBottom: collapsed ? 0 : "0.6875rem",
-        paddingTop: collapsed ? 0 : "0.6875rem",
+        paddingBottom: collapsed ? 0 : "0.5rem",
+        paddingTop: collapsed ? 0 : "0.5rem",
       }}
       className={cn(
         "group relative flex items-center gap-5 overflow-hidden border-ant-split border-b px-4 transition-colors last:border-b-0 hover:bg-ant-fill-quaternary motion-reduce:transition-none",
@@ -128,6 +129,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
               "truncate font-medium text-sm leading-snug",
               disabled ? "text-ant-secondary" : "text-ant-text",
             )}
+            id={labelId}
           >
             {translatePreferenceSetting(t, setting, "title")}
           </span>
@@ -136,7 +138,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         <div
           className={cn(
             "mt-0.5 text-xs leading-snug",
-            disabled ? "text-ant-disabled" : "text-ant-tertiary",
+            disabled ? "text-ant-disabled" : "text-ant-secondary",
             { "break-all": setting.id === "localData.dataDirectory" },
           )}
         >
@@ -147,6 +149,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
       <div className="relative flex shrink-0 justify-end opacity-90 transition-opacity group-hover:opacity-100 motion-reduce:transition-none">
         <PreferenceSettingControl
           disabled={disabled}
+          labelledBy={labelId}
           onActionComplete={onActionComplete}
           onChange={onChange}
           setting={setting}
@@ -163,6 +166,7 @@ export default PreferenceSettingRow;
 
 /**
  * 数据目录行展示当前真实路径，其它设置沿用 schema 文案。
+ * 自定义目录暂时不可用时改为提示原目录路径，避免用户误以为数据丢了。
  */
 function resolveSettingDescription(
   t: TFunction<"preferences">,
@@ -170,6 +174,12 @@ function resolveSettingDescription(
   storageLocation: StorageLocation | null,
 ) {
   if (setting.id === "localData.dataDirectory" && storageLocation) {
+    if (storageLocation.fallbackActive) {
+      return t("preferences:storageLocation.fallbackDescription", {
+        path: storageLocation.unavailablePath ?? storageLocation.currentPath,
+      });
+    }
+
     return storageLocation.currentPath;
   }
 

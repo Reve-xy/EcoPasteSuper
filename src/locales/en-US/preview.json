@@ -14,6 +14,9 @@
   "image": {
     "alt": "Clipboard image preview"
   },
+  "mask": {
+    "enabled": "Demo mask enabled, content hidden"
+  },
   "meta": {
     "characters": "{{count}} characters",
     "contentViewer": "Content Viewer",

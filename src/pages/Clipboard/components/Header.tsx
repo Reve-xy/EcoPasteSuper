@@ -18,26 +18,32 @@ import KeyHint from "@/components/KeyHint";
 import Tooltip from "@/components/Tooltip";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
+import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { settingsState } from "@/stores/settings";
-import { formatShortcutDisplay } from "@/utils/shortcut";
+import { isMac } from "@/utils/is";
+import PasteQueueIndicator from "./PasteQueueIndicator";
+import SearchFilterButton from "./SearchFilterButton";
 import SearchInput from "./SearchInput";
+import SyncButton from "./SyncButton";
 
 interface WindowVisibilityPayload {
   label: string;
   visible: boolean;
 }
 
-type HeaderMoreMenuKey = "clear" | "preference";
+interface HeaderProps {
+  onOpenRecycleBin: () => void;
+}
 
 const MORE_ACTION_TRIGGER: AppDropdownProps["trigger"] = ["click"];
-const PREFERENCE_SHORTCUT = formatShortcutDisplay("CmdOrCtrl+,", " ");
 
 /**
- * 剪贴板窗口顶部条：logo、搜索框（⌘F / Ctrl+F 聚焦）、固定窗口与更多操作入口。
+ * 剪贴板窗口顶部条：左侧 logo，右侧搜索框和常用窗口操作入口。
  */
-const Header: FC = () => {
+const Header: FC<HeaderProps> = (props) => {
+  const { onOpenRecycleBin } = props;
   const { t } = useTranslation("clipboard");
   const settings = useSnapshot(settingsState);
   const [pinned, setPinned] = useState(false);
@@ -60,18 +66,20 @@ const Header: FC = () => {
   };
 
   /**
-   * 更多操作菜单分发：危险操作走确认弹窗，偏好设置打开独立窗口。
+   * 更多操作菜单分发：清空记录走确认弹窗，回收站在当前窗口打开。
    */
   const handleMoreMenuClick: MenuProps["onClick"] = async (info) => {
-    const key = info.key as HeaderMoreMenuKey;
-
-    if (key === "clear") {
-      await handleClearClipboardItems();
-
-      return;
+    switch (info.key) {
+      case "openPreference":
+        await handleOpenPreference();
+        return;
+      case "clear":
+        await handleClearClipboardItems();
+        return;
+      case "recycleBin":
+        onOpenRecycleBin();
+        return;
     }
-
-    await handleOpenPreference();
   };
 
   /**
@@ -83,6 +91,36 @@ const Header: FC = () => {
     await setClipboardWindowPinned(next);
     setPinned(next);
   };
+
+  /**
+   * 标题栏的修饰键快捷键：P 固定 / 取消固定窗口，逗号打开偏好设置。
+   * Windows 上面板不接收键盘焦点，这两个键由系统钩子转发，名单见 `keyboard/windows.rs` 的 `ctrl_shortcut_key`。
+   */
+  const handleHeaderShortcut = (event: KeyboardEvent) => {
+    if (
+      !(isMac ? event.metaKey : event.ctrlKey) ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+
+    const key = event.key.toLowerCase();
+
+    if (key === "p") {
+      event.preventDefault();
+      void handleTogglePinned();
+
+      return;
+    }
+
+    if (key === ",") {
+      event.preventDefault();
+      void handleOpenPreference();
+    }
+  };
+
+  useKeyboardEvent("keydown", handleHeaderShortcut);
 
   /**
    * 防抖写入共享 store：连续打字时仅保留最后一次值，下游 List 直接消费 store 触发查询。
@@ -97,7 +135,7 @@ const Header: FC = () => {
     );
 
   /**
-   * 递增 token 触发搜索框清空，同时同步查询状态回到完整列表。
+   * 清空搜索框并恢复完整列表。
    */
   const clearSearch = () => {
     cancelKeywordChange();
@@ -165,10 +203,14 @@ const Header: FC = () => {
 
   const moreMenuItems: DropdownMenuItems = [
     {
-      extra: PREFERENCE_SHORTCUT,
       icon: "i-lucide:settings",
-      key: "preference",
+      key: "openPreference",
       label: t("header.openPreference"),
+    },
+    {
+      icon: "i-lucide:archive-restore",
+      key: "recycleBin",
+      label: t("batch.openRecycleBin"),
     },
     {
       danger: true,
@@ -180,16 +222,21 @@ const Header: FC = () => {
 
   return (
     <div
-      className="flex items-center justify-between p-3 pb-2"
+      className="flex items-center gap-3 px-3 pt-3 pb-2"
       data-tauri-drag-region
     >
-      <img alt={t("header.logoAlt")} className="size-5" src="/logo.png" />
+      <img
+        alt={t("header.logoAlt")}
+        className="size-5 shrink-0"
+        src="/logo.png"
+      />
 
-      <div className="flex items-center gap-1">
+      <div className="ml-auto flex min-w-0 items-center gap-2">
         <SearchInput
           allowClear
+          aria-label={t("header.searchPlaceholder")}
           blurToken={searchBlurToken}
-          className="w-40"
+          className="w-40 min-w-0"
           clearToken={searchClearToken}
           focusToken={searchFocusToken}
           onChange={handleKeywordChange}
@@ -197,38 +244,38 @@ const Header: FC = () => {
           size="small"
         />
 
-        <Tooltip title={t(pinned ? "header.unpin" : "header.pin")}>
-          <CustomIconButton
-            icon={
-              <KeyHint
-                hintKey="P"
-                iconName="i-lets-icons:pin"
-                onKeyPress={handleTogglePinned}
-              />
-            }
-            onClick={handleTogglePinned}
-            size="small"
-            type={pinned ? "primary" : "text"}
-          />
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <SearchFilterButton />
 
-        <Dropdown
-          menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
-          tooltip={t("header.moreActions")}
-          trigger={MORE_ACTION_TRIGGER}
-        >
-          <CustomIconButton
-            icon={
-              <KeyHint
-                hintKey=","
-                iconName="i-lets-icons:meatballs-menu"
-                onKeyPress={handleOpenPreference}
-              />
-            }
-            size="small"
-            type="text"
-          />
-        </Dropdown>
+          <PasteQueueIndicator />
+
+          <SyncButton />
+
+          <Tooltip title={t(pinned ? "header.unpin" : "header.pin")}>
+            <CustomIconButton
+              aria-label={t(pinned ? "header.unpin" : "header.pin")}
+              aria-pressed={pinned}
+              icon={<KeyHint hintKey="P" iconName="i-lets-icons:pin" />}
+              onClick={handleTogglePinned}
+              size="small"
+              type={pinned ? "primary" : "text"}
+            />
+          </Tooltip>
+
+          <Dropdown
+            menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
+            tooltip={t("header.moreActions")}
+            trigger={MORE_ACTION_TRIGGER}
+          >
+            <CustomIconButton
+              aria-haspopup="menu"
+              aria-label={t("header.moreActions")}
+              icon={<i aria-hidden="true" className="i-lucide:ellipsis" />}
+              size="small"
+              type="text"
+            />
+          </Dropdown>
+        </div>
       </div>
     </div>
   );

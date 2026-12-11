@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSWorkspace;
 use tauri::{AppHandle, Manager};
 use tauri_nspanel::{
     tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
@@ -15,6 +17,61 @@ use crate::core::Result;
 use crate::settings::SettingsStore;
 
 const CLIPBOARD_PANEL_SHOW_DELAY: Duration = Duration::from_millis(16);
+
+/// 暂存历史回贴目标应用的进程；校验与系统按键派发在同一主线程任务内完成。
+pub(crate) struct HistoryPasteTarget(i32);
+
+impl HistoryPasteTarget {
+    pub(crate) fn capture(_app: &AppHandle) -> Option<Self> {
+        frontmost_pid()
+            .filter(|pid| *pid > 0 && *pid as u32 != std::process::id())
+            .map(Self)
+    }
+
+    /// 等待主线程实际交出面板键盘焦点，以免非激活面板截住本次粘贴。
+    pub(crate) async fn paste(self, app: &AppHandle) -> Result<()> {
+        let (done, pending) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let result = (|| -> Result<()> {
+                if frontmost_pid() != Some(self.0) {
+                    return Err(anyhow::anyhow!(
+                        "history paste target is no longer in the foreground"
+                    )
+                    .into());
+                }
+                if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_WINDOW_LABEL) {
+                    panel.resign_key_window();
+                    if panel.as_panel().isKeyWindow() {
+                        return Err(
+                            anyhow::anyhow!("clipboard panel retained keyboard focus").into()
+                        );
+                    }
+                }
+                if frontmost_pid() != Some(self.0) {
+                    return Err(
+                        anyhow::anyhow!("history paste target changed during handoff").into(),
+                    );
+                }
+
+                crate::keystroke::simulate_paste()
+            })();
+            let _ = done.send(result);
+        })
+        .map_err(|err| anyhow::anyhow!(err))?;
+
+        pending.await.map_err(|err| anyhow::anyhow!(err))?
+    }
+}
+
+/// 读取当前前台应用 PID，不加载应用名称或图标。
+fn frontmost_pid() -> Option<i32> {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|app| app.processIdentifier())
+    })
+}
 
 tauri_panel! {
     panel!(MainPanel {
@@ -171,20 +228,6 @@ fn hide_clipboard_panel(app_handle: &AppHandle) -> Result<()> {
                         .full_screen_auxiliary()
                         .into(),
                 );
-            }
-        })
-        .map_err(|e| anyhow::anyhow!(e))?;
-    Ok(())
-}
-
-/// 让主 panel 放弃 key 状态，但保持可见——用于固定窗口下的粘贴：
-/// panel 仍是 key window 时 CGEvent ⌘V 会被 panel 自身吞掉，resign 后键焦点回到前台 App 的窗口。
-pub fn resign_clipboard_panel_key(app_handle: &AppHandle) -> Result<()> {
-    let handle = app_handle.clone();
-    app_handle
-        .run_on_main_thread(move || {
-            if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_WINDOW_LABEL) {
-                panel.resign_key_window();
             }
         })
         .map_err(|e| anyhow::anyhow!(e))?;

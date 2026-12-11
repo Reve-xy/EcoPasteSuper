@@ -4,6 +4,7 @@ import type { FC } from "react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
+import { useSnapshot } from "valtio";
 import type {
   ClipboardPreviewFileEntry,
   ClipboardPreviewPayload,
@@ -12,6 +13,7 @@ import AssetImage from "@/components/AssetImage";
 import VirtuosoScroller, {
   type VirtuosoScrollerChildrenProps,
 } from "@/components/VirtuosoScroller";
+import { demoMaskState } from "@/stores/demoMask";
 import { cn } from "@/utils/cn";
 import { PREVIEW_TEXT_SOFT_WRAP_CHARS } from "../constants";
 
@@ -74,6 +76,7 @@ export const PreviewHeader: FC<PreviewHeaderProps> = (props) => {
 export const PreviewContent: FC<PreviewContentProps> = (props) => {
   const { payload } = props;
   const { t } = useTranslation("preview");
+  const { enabled: demoMasked } = useSnapshot(demoMaskState);
 
   if (!payload) {
     return (
@@ -82,6 +85,18 @@ export const PreviewContent: FC<PreviewContentProps> = (props) => {
           description={t("empty.content")}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
         />
+      </div>
+    );
+  }
+
+  // 演示遮挡（E08）：预览正文整体替换为占位，不区分内容类型。
+  if (demoMasked) {
+    return (
+      <div className="flex h-full min-h-24 items-center justify-center">
+        <div className="flex items-center gap-2 text-ant-tertiary text-sm">
+          <i aria-hidden className="i-lucide:eye-off" />
+          {t("mask.enabled")}
+        </div>
       </div>
     );
   }

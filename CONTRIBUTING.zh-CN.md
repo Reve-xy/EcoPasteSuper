@@ -2,16 +2,15 @@
 
 [English](./CONTRIBUTING.md) | 简体中文
 
-感谢你帮助改进 EcoPaste。本指南说明本项目的范围、开发环境、架构边界、质量检查，以及代码和文档贡献的基本要求。
+感谢你帮助改进 EcoPasteSuper。本指南说明本项目的范围、开发环境、架构边界、质量检查，以及代码和文档贡献的基本要求。
 
 ## 项目状态
 
-EcoPaste 已进入正式发布通道。后续变更应直接演进当前应用；涉及已发布用户数据的存储、设置或数据库契约变化时，需要提供
-migration 或升级处理。
+修改存储、设置或数据库契约时，如果涉及已发布用户数据，需要提供迁移或升级处理。
 
 ## 平台范围
 
-EcoPaste 仅支持 macOS 与 Windows。
+EcoPasteSuper 仅支持 macOS 与 Windows。
 
 Linux 不在支持范围内，新增代码、依赖、构建产物和文档都应聚焦 macOS 与 Windows。
 
@@ -25,7 +24,7 @@ Linux 不在支持范围内，新增代码、依赖、构建产物和文档都�
 
 ## 架构
 
-EcoPaste 采用 Rust-First 的 Tauri 架构：
+EcoPasteSuper 采用 Rust-First 的 Tauri 架构。
 
 - `src-tauri/src/clipboard/` 负责剪贴板采集、内容识别、写回、来源应用、资源落盘和监听回环抑制。
 - `src-tauri/src/db/` 负责 SQLite 仓储、模型、迁移和 FTS 搜索。
@@ -53,9 +52,9 @@ EcoPaste 采用 Rust-First 的 Tauri 架构：
 ### 环境要求
 
 - macOS 或 Windows。
-- Node.js 20 或更高版本。
-- pnpm 10 或更高版本。
-- `rust-toolchain.toml` 指定的 Rust 工具链（`1.96.0`，包含 `rustfmt` 和 `clippy`）。
+- Node.js 24.15.0 或更高版本。
+- `package.json` 中 `packageManager` 指定的 pnpm 版本。
+- `rust-toolchain.toml` 指定的 Rust 工具链，包含 `rustfmt` 和 `clippy`。
 - Tauri v2 所需的系统原生依赖。请参考
   [Tauri prerequisites](https://tauri.app/start/prerequisites/) 中对应系统的说明。
 - Trellis 工作流文档请参考 [Trellis 文档](https://docs.trytrellis.app/zh)。
@@ -86,6 +85,9 @@ pnpm tauri build
 pnpm lint
 pnpm tsc
 ```
+
+浏览器回归使用模拟 Tauri 响应与独立测试数据。设置 `ECO_UI_SCREENSHOTS` 为
+`playwright/` 下的目录可保存截图。
 
 Rust：
 

@@ -35,22 +35,21 @@ import type {
 } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
 import { getModalApi } from "@/utils/feedback";
+import { CATEGORY_GROUP_OPTIONS } from "./groupCategories";
 
 type GroupModalMode = "create" | "edit";
 type MoreMenuAction = "manageGroups" | "newGroup";
 type GroupMenuAction = "delete" | "edit" | "hide";
 type MoreMenuGroupKey = `group:${string}`;
 
-interface RangeGroupOption {
+interface BuiltInGroupOption {
   labelKey: string;
-  value: ClipboardRange;
+  value: ClipboardRange | ClipboardCategory;
   icon: ClipboardGroupIconValue;
 }
 
-interface CategoryGroupOption {
-  labelKey: string;
-  value: ClipboardCategory;
-  icon: ClipboardGroupIconValue;
+interface GroupProps {
+  atBottom: boolean;
 }
 
 interface OverflowGroupMenuLabelProps {
@@ -64,22 +63,17 @@ interface GroupSeparatorProps {
   separatorRef?: RefObject<HTMLSpanElement | null>;
 }
 
-const RANGE_GROUP_OPTIONS: RangeGroupOption[] = [
+const RANGE_GROUP_OPTIONS: BuiltInGroupOption[] = [
   { icon: "i-lets-icons:widget", labelKey: "groups.all", value: "all" },
   {
     icon: "i-lets-icons:star",
     labelKey: "groups.favorite",
     value: "favorite",
   },
-];
-
-const CATEGORY_GROUP_OPTIONS: CategoryGroupOption[] = [
-  { icon: "i-lets-icons:file-dock", labelKey: "groups.text", value: "text" },
-  { icon: "i-lets-icons:img-box", labelKey: "groups.image", value: "image" },
   {
-    icon: "i-lets-icons:folder-file-alt",
-    labelKey: "groups.files",
-    value: "files",
+    icon: "i-lets-icons:pin",
+    labelKey: "groups.pinned",
+    value: "pinned",
   },
 ];
 
@@ -96,6 +90,13 @@ const MORE_MENU_ACTION = {
 
 const CUSTOM_GROUPS_SETTING_ID = "organizing.customGroups";
 
+/** Ctrl/Cmd+Q 的范围循环顺序：全部 → 收藏 → 置顶 → 全部。 */
+const NEXT_RANGE: Record<ClipboardRange, ClipboardRange> = {
+  all: "favorite",
+  favorite: "pinned",
+  pinned: "all",
+};
+
 const GROUP_BUTTON_BASE_CLASS =
   "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-1.5 border-0 bg-transparent p-0 transition-colors";
 const GROUP_ICON_BUTTON_CLASS = GROUP_BUTTON_BASE_CLASS;
@@ -104,9 +105,10 @@ const GROUP_BUTTON_GAP = 4;
 const GROUP_SEPARATOR_MARGIN = 4;
 
 /**
- * Header 下方的分组筛选栏：内置类型分组 + 自定义分组入口。
+ * 横向分组栏：内置范围、内容类型和自定义分组入口。
  */
-const Group: FC = () => {
+const Group: FC<GroupProps> = (props) => {
+  const { atBottom } = props;
   const { t } = useTranslation(["clipboard", "common"]);
   const { category, groupId, range } = useSnapshot(clipboardViewState);
 
@@ -119,7 +121,7 @@ const Group: FC = () => {
   const [editingGroup, setEditingGroup] = useState<ClipboardGroupRecord | null>(
     null,
   );
-  const toolbarRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLElement>(null);
   const customGroupAnchorRef = useRef<HTMLSpanElement>(null);
   const contextGroupRef = useRef<ClipboardGroupRecord | null>(null);
   const deleteGroupRef = useRef<ClipboardGroupRecord | null>(null);
@@ -203,14 +205,6 @@ const Group: FC = () => {
   };
 
   /**
-   * 切换分类；再次点击当前分类时取消。
-   */
-  const toggleCategory = (value: ClipboardCategory) => {
-    clipboardViewState.category =
-      clipboardViewState.category === value ? null : value;
-  };
-
-  /**
    * 切换到自定义分组；再次点击当前分组时取消。
    */
   const toggleCustomGroup = (id: string) => {
@@ -221,7 +215,6 @@ const Group: FC = () => {
    * 点击分组按钮时根据 data 属性切换筛选。
    */
   const handleGroupClick = (event: MouseEvent<HTMLButtonElement>) => {
-    const type = event.currentTarget.dataset.type;
     const value = event.currentTarget.dataset.value;
     const nextGroupId = event.currentTarget.dataset.groupId;
 
@@ -230,13 +223,19 @@ const Group: FC = () => {
       return;
     }
 
-    if (type === "range" && isRangeGroup(value)) {
+    if (isRangeGroup(value)) {
       selectRange(value);
+
       return;
     }
 
-    if (type === "category" && isCategoryGroup(value)) {
-      toggleCategory(value);
+    const option = CATEGORY_GROUP_OPTIONS.find((option) => {
+      return option.value === value;
+    });
+
+    if (option) {
+      clipboardViewState.category =
+        category === option.value ? null : option.value;
     }
   };
 
@@ -278,7 +277,8 @@ const Group: FC = () => {
       return;
     }
 
-    if (event.key !== "Tab") return;
+    // 可聚焦 WebView 保留 Tab 焦点顺序，Windows 的系统导航事件继续切换分组。
+    if (event.key !== "Tab" || event.target !== null) return;
 
     event.preventDefault();
 
@@ -296,29 +296,28 @@ const Group: FC = () => {
   useKeyboardEvent("keydown", handleKeyDown);
 
   /**
-   * 在全部 / 收藏范围之间循环切换，不影响分类与自定义分组筛选。
+   * 按 Ctrl/Cmd+Q 循环顺序切换范围（全部 → 收藏 → 置顶），不影响分类与自定义分组筛选。
    */
   const toggleRange = () => {
-    clipboardViewState.range =
-      clipboardViewState.range === "all" ? "favorite" : "all";
+    clipboardViewState.range = NEXT_RANGE[clipboardViewState.range];
   };
 
   /**
    * 按方向键在固定分类序列内循环；未选分类时从方向对应的端点进入。
    */
   const selectAdjacentCategory = (direction: -1 | 1) => {
-    const options = CATEGORY_GROUP_OPTIONS.map((option) => {
-      return option.value;
-    });
+    const options = CATEGORY_GROUP_OPTIONS;
     const currentCategory = clipboardViewState.category;
-    const current = currentCategory ? options.indexOf(currentCategory) : -1;
+    const current = options.findIndex((option) => {
+      return option.value === currentCategory;
+    });
     const startIndex = direction === 1 ? -1 : options.length;
     const nextIndex =
       (current === -1 ? startIndex + direction : current + direction) %
       options.length;
     const normalizedIndex = (nextIndex + options.length) % options.length;
 
-    clipboardViewState.category = options[normalizedIndex];
+    clipboardViewState.category = options[normalizedIndex].value;
   };
 
   /**
@@ -383,6 +382,7 @@ const Group: FC = () => {
         icon: record.icon,
         isHidden: true,
         name: record.name,
+        retentionDays: record.retentionDays,
       });
       return;
     }
@@ -500,10 +500,12 @@ const Group: FC = () => {
           onClick: handleMoreMenuClick,
           selectedKeys: moreMenuSelectedKeys,
         }}
+        placement={atBottom ? "topLeft" : "bottomLeft"}
         tooltip={t("clipboard:groups.more")}
         trigger={["click"]}
       >
         <button
+          aria-label={t("clipboard:groups.more")}
           className={cn(GROUP_BUTTON_BASE_CLASS, {
             "bg-ant-primary text-ant-light-solid": moreButtonSelected,
             "text-ant-secondary hover:bg-ant-fill-tertiary":
@@ -535,6 +537,7 @@ const Group: FC = () => {
         trigger={["contextMenu"]}
       >
         <button
+          aria-label={t("clipboard:groups.add")}
           className={cn(
             GROUP_BUTTON_BASE_CLASS,
             "text-ant-secondary hover:bg-ant-fill-tertiary",
@@ -551,74 +554,33 @@ const Group: FC = () => {
   };
 
   /**
-   * 渲染范围按钮。
+   * 渲染内置范围和分类按钮。
    */
-  const renderRangeButton = ({ labelKey, value, icon }: RangeGroupOption) => {
-    const selected = range === value;
-    const nextRange =
-      range === "all" ? "favorite" : range === "favorite" ? "all" : void 0;
-    const showShortcutHint = nextRange === value;
-
-    return renderFilterButton({
-      icon,
-      label: t(`clipboard:${labelKey}`),
-      selected,
-      showShortcutHint,
-      type: "range",
-      value,
-    });
-  };
-
-  /**
-   * 渲染分类按钮。
-   */
-  const renderCategoryButton = ({
-    labelKey,
-    value,
-    icon,
-  }: CategoryGroupOption) => {
-    const selected = category === value;
-
-    return renderFilterButton({
-      icon,
-      label: t(`clipboard:${labelKey}`),
-      selected,
-      type: "category",
-      value,
-    });
-  };
-
-  /**
-   * 渲染单个筛选按钮。
-   */
-  const renderFilterButton = (options: {
-    icon: ClipboardGroupIconValue;
-    label: string;
-    selected: boolean;
-    showShortcutHint?: boolean;
-    type: "category" | "range";
-    value: ClipboardCategory | ClipboardRange;
-  }) => {
-    const { icon, label, selected, showShortcutHint, type, value } = options;
+  const renderBuiltInButton = (option: BuiltInGroupOption) => {
+    const { labelKey, value, icon } = option;
+    const selected = range === value || category === value;
+    const showShortcutHint = NEXT_RANGE[range] === value;
+    const label = t(`clipboard:${labelKey}`);
 
     return (
-      <Tooltip key={`${type}:${value}`} title={label}>
+      <Tooltip key={value} title={label}>
         <button
+          aria-label={label}
+          aria-pressed={selected}
           className={cn(GROUP_ICON_BUTTON_CLASS, {
             "bg-ant-primary text-ant-light-solid": selected,
             "text-ant-secondary hover:bg-ant-fill-tertiary": !selected,
           })}
-          data-type={type}
           data-value={value}
           onClick={handleGroupClick}
           type="button"
         >
           {showShortcutHint ? (
             <KeyHint hintKey="Q">
-              <ClipboardGroupIcon icon={icon} selected={selected} />
+              <ClipboardGroupIcon icon={icon} inheritColor />
             </KeyHint>
           ) : (
-            <ClipboardGroupIcon icon={icon} selected={selected} />
+            <ClipboardGroupIcon icon={icon} inheritColor />
           )}
         </button>
       </Tooltip>
@@ -627,14 +589,20 @@ const Group: FC = () => {
 
   return (
     <>
-      <div
-        className="flex items-center gap-1 overflow-hidden px-3 pb-2"
+      <nav
+        aria-label={t("clipboard:groups.bar")}
+        className={cn(
+          "flex shrink-0 items-center gap-1 overflow-hidden px-3 pb-2",
+          {
+            "border-ant-split border-t pt-2": atBottom,
+          },
+        )}
         data-tauri-drag-region
         ref={toolbarRef}
       >
-        {RANGE_GROUP_OPTIONS.map(renderRangeButton)}
+        {RANGE_GROUP_OPTIONS.map(renderBuiltInButton)}
         <GroupSeparator />
-        {CATEGORY_GROUP_OPTIONS.map(renderCategoryButton)}
+        {CATEGORY_GROUP_OPTIONS.map(renderBuiltInButton)}
         <GroupSeparator separatorRef={customGroupAnchorRef} />
 
         {inlineCustomGroups.length > 0 && (
@@ -653,6 +621,8 @@ const Group: FC = () => {
                   trigger={["contextMenu"]}
                 >
                   <button
+                    aria-label={record.name}
+                    aria-pressed={selected}
                     className={cn(GROUP_ICON_BUTTON_CLASS, {
                       "bg-ant-primary text-ant-light-solid": selected,
                       "text-ant-secondary hover:bg-ant-fill-tertiary":
@@ -676,7 +646,7 @@ const Group: FC = () => {
 
         {renderMoreButton()}
         {renderCreateButton()}
-      </div>
+      </nav>
 
       <ClipboardGroupModal
         group={editingGroup}
@@ -739,7 +709,7 @@ const OverflowGroupMenuLabel: FC<OverflowGroupMenuLabelProps> = (props) => {
  * 下一帧提交可见自定义分组数量；分组数据更新后等待 DOM 渲染完成再测量。
  */
 function scheduleVisibleCustomGroupCountUpdate(
-  toolbarRef: RefObject<HTMLDivElement | null>,
+  toolbarRef: RefObject<HTMLElement | null>,
   customAnchorRef: RefObject<HTMLSpanElement | null>,
   setVisibleCustomGroupCount: Dispatch<SetStateAction<number>>,
   groupCount: number,
@@ -758,7 +728,7 @@ function scheduleVisibleCustomGroupCountUpdate(
  * 根据自定义分组栏可用宽度写入可见分组数量。
  */
 function commitVisibleCustomGroupCount(
-  toolbar: HTMLDivElement | null,
+  toolbar: HTMLElement | null,
   customAnchor: HTMLSpanElement | null,
   setVisibleCustomGroupCount: Dispatch<SetStateAction<number>>,
   groupCount: number,
@@ -780,7 +750,7 @@ function commitVisibleCustomGroupCount(
  * 按整条分组栏剩余宽度计算自定义分组可显示数量。
  */
 function computeCustomGroupCapacity(
-  toolbar: HTMLDivElement,
+  toolbar: HTMLElement,
   customAnchor: HTMLSpanElement,
 ) {
   const toolbarRect = toolbar.getBoundingClientRect();
@@ -791,9 +761,12 @@ function computeCustomGroupCapacity(
     GROUP_SEPARATOR_MARGIN +
     GROUP_BUTTON_GAP;
   const actionSlotWidth = GROUP_BUTTON_GAP + GROUP_BUTTON_WIDTH;
+  const rightPadding = Number.parseFloat(
+    getComputedStyle(toolbar).paddingRight,
+  );
   const availableWidth = Math.max(
     0,
-    toolbar.clientWidth - customStart - actionSlotWidth,
+    toolbar.clientWidth - rightPadding - customStart - actionSlotWidth,
   );
 
   return Math.max(
@@ -948,15 +921,6 @@ function isRangeGroup(value: unknown): value is ClipboardRange {
 }
 
 /**
- * 判断字符串是否为分类分组值。
- */
-function isCategoryGroup(value: unknown): value is ClipboardCategory {
-  return CATEGORY_GROUP_OPTIONS.some((option) => {
-    return option.value === value;
-  });
-}
-
-/**
  * 在可见自定义分组间前后循环；当前未选中分组时，正向取第一个，反向取最后一个。
  */
 function selectAdjacentCustomGroup(
@@ -992,10 +956,11 @@ function shouldUseNativeHorizontalNavigation(event: KeyboardEvent) {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return false;
 
-  const tagName = target.tagName.toLowerCase();
   if (target.isContentEditable) return true;
 
-  return tagName === "input" || tagName === "textarea";
+  return Boolean(
+    target.closest('input, textarea, button, [role="menu"], [role="combobox"]'),
+  );
 }
 
 /**

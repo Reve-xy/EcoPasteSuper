@@ -79,12 +79,16 @@ export interface General {
 export interface Appearance {
   theme: Theme;
   language: Language;
+  reduceMotion: boolean;
 }
 
 export interface Shortcuts {
   openClipboard: string;
   openPreference: string;
+  pastePlain: string;
   winV: boolean;
+  /** 按住修饰键时是否显示快捷键角标；不影响快捷键本身。 */
+  showHints: boolean;
 }
 
 export interface Content {
@@ -94,6 +98,7 @@ export interface Content {
   copyThenHideWindow: boolean;
   pastePlain: boolean;
   pasteFilesAsPath: boolean;
+  imageSaveDirectory: string;
   showOriginalPreview: boolean;
   deleteConfirm: boolean;
   deleteFavoriteItems: boolean;
@@ -103,16 +108,24 @@ export interface Content {
   deleteFavoriteItemsOnlyInFavoriteGroup: boolean;
   autoFavorite: boolean;
   updateOnReuse: boolean;
+  favoriteManualSort: boolean;
   sort: ClipboardItemSort;
   itemActions: ItemAction[];
   itemActionOrder: ItemAction[];
 }
 
+export type DisplayLayout = "classic" | "sideNav" | "right" | "bottom";
+
 export interface Display {
   textMaxLines: number;
   imageMaxHeight: number;
   fileMaxCount: number;
+  layout: DisplayLayout;
+  codeHighlight: boolean;
 }
+
+/** OCR 引擎选择：本机系统引擎离线识别；云端引擎上传图片换更高精度。 */
+export type OcrProvider = "off" | "system" | "baidu" | "zhipu";
 
 export interface Capture {
   text: boolean;
@@ -120,8 +133,12 @@ export interface Capture {
   rtf: boolean;
   image: boolean;
   files: boolean;
+  /** 图片入库后的 OCR 引擎；识别文本供检索与展示。 */
+  ocrProvider: OcrProvider;
   maxTextMb: number;
   maxImageMb: number;
+  maxFileMb: number;
+  excludedFileExtensions: string[];
   order: CaptureKind[];
 }
 
@@ -194,6 +211,12 @@ export interface Clipboard {
   preview: Preview;
   feedback: Feedback;
   filters: Filters;
+  stats: Stats;
+}
+
+/** 使用统计开关（S01）：关闭后停止新增；历史日桶保留。 */
+export interface Stats {
+  enabled: boolean;
 }
 
 export interface Update {

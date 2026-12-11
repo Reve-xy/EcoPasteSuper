@@ -1,4 +1,5 @@
 import type { FC } from "react";
+import type { OnboardingLegacyDataDetection } from "@/commands";
 
 export type OnboardingStepId =
   | "welcome"
@@ -9,6 +10,7 @@ export type OnboardingStepId =
   | "done";
 
 export interface OnboardingStepProps {
+  legacyDetection?: OnboardingLegacyDataDetection;
   onActionLoadingChange?: (loading: boolean) => void;
   onActionsChange?: (actions: OnboardingStepActions | null) => void;
   requestNext?: () => void | Promise<void>;

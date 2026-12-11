@@ -1,23 +1,51 @@
-import { setAutostart, showTaskbarIcon } from "@/commands";
+import {
+  applyHistoryLimit,
+  type HistoryLimitChange,
+  previewHistoryCleanup,
+  setAutostart,
+  showTaskbarIcon,
+} from "@/commands";
+import i18n from "@/i18n";
 import { updateSettings } from "@/stores/settings";
 import type { SettingsPatch } from "@/types/settings";
+import { getModalApi } from "@/utils/feedback";
 import type {
   PreferenceSetting,
   SettingValue,
   SortableCheckboxTreeSettingValue,
 } from "../types/preferences";
 
+const HISTORY_RETENTION_SETTING_ID = "history.retention";
+const HISTORY_MAX_COUNT_SETTING_ID = "history.maxCount";
+
 /**
  * 提交单个设置变更，同时处理与该设置绑定的系统副作用。
+ * 返回是否已保存；用户在确认框里取消时返回 `false`。
  */
 export async function commitSettingChange(
   setting: PreferenceSetting,
   value: SettingValue,
-) {
-  if (!setting.path) return;
+): Promise<boolean> {
+  if (!setting.path) return false;
+
+  if (setting.id === HISTORY_RETENTION_SETTING_ID) {
+    if (typeof value !== "object" || value === null || !("unit" in value)) {
+      return false;
+    }
+
+    return commitHistoryLimit({ retention: value });
+  }
+
+  if (setting.id === HISTORY_MAX_COUNT_SETTING_ID) {
+    if (typeof value !== "number") return false;
+
+    return commitHistoryLimit({ maxCount: value });
+  }
 
   await applySideEffects(setting, value);
   await updateSettings(buildSettingPatch(setting, value));
+
+  return true;
 }
 
 /**
@@ -41,6 +69,45 @@ export function settingValuesEqual(left: SettingValue, right: SettingValue) {
   }
 
   return left === right;
+}
+
+/**
+ * 由 Rust 判断本次改动是否需要清理。用户确认后把同一份预览交回 Rust 核对。
+ */
+async function commitHistoryLimit(change: HistoryLimitChange) {
+  const preview = await previewHistoryCleanup(change);
+  const { count } = preview.candidates;
+
+  if (count > 0 && !(await confirmHistoryCleanup(count))) return false;
+
+  await applyHistoryLimit(preview);
+  return true;
+}
+
+/** 永久清理需要明确确认，键盘焦点默认落到取消。 */
+function confirmHistoryCleanup(count: number) {
+  return new Promise<boolean>((resolve) => {
+    let confirmed = false;
+
+    getModalApi().confirm({
+      afterClose: () => {
+        resolve(confirmed);
+      },
+      autoFocusButton: "cancel",
+      cancelText: i18n.t("common:actions.cancel"),
+      centered: true,
+      content: i18n.t(
+        "preferences:schema.settings.history.cleanupConfirm.content",
+        { count },
+      ),
+      okButtonProps: { danger: true },
+      okText: i18n.t("common:actions.confirm"),
+      onOk: () => {
+        confirmed = true;
+      },
+      title: i18n.t("preferences:schema.settings.history.cleanupConfirm.title"),
+    });
+  });
 }
 
 /**

@@ -85,6 +85,8 @@ const OnboardingActions: FC<OnboardingActionsProps> = (props) => {
           </Button>
         )}
         <Button
+          aria-busy={busy}
+          aria-label={typeof nextText === "string" ? nextText : void 0}
           disabled={nextDisabled}
           loading={busy}
           onClick={handleNextClick}

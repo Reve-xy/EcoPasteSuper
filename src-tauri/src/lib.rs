@@ -5,7 +5,10 @@ mod clipboard;
 mod commands;
 mod core;
 mod db;
+mod device_transfer;
 mod drag_out;
+#[cfg(target_os = "linux")]
+mod gnome_wayland;
 mod i18n;
 #[cfg(target_os = "windows")]
 mod keyboard;
@@ -43,12 +46,16 @@ pub fn run() {
         .level(if cfg!(debug_assertions) {
             log::LevelFilter::Debug
         } else {
-            log::LevelFilter::Info
+            log::LevelFilter::Warn
         })
         .targets(log_targets)
         .build();
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "windows")]
+    // WebView2 聚焦时取消 Tao 的 Raw Input 注册，让低层 Win+V 钩子继续接收事件。
+    let builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(
             |app_handle, argv, _cwd| {
                 if let Some(path) = backup::backup_path_from_args(&argv) {
@@ -62,25 +69,34 @@ pub fn run() {
                     return;
                 }
 
+                // 登录时历史遗留的多个启动项可能并发拉起实例。第二实例只负责退出，
+                // 不应按用户手动重复打开处理，否则会意外显示偏好设置窗口。
+                if autostart::is_autostart_launch(&argv) {
+                    return;
+                }
+
                 if let Err(err) = show_default_foreground_window(app_handle) {
                     log::error!("show foreground window on second instance failed: {err:?}");
                 }
             },
         ))
         .plugin(log_plugin)
-        .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+        .plugin(tauri_plugin_os::init());
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    #[cfg(target_os = "linux")]
+    let builder = if gnome_wayland::is_wayland() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
+    };
 
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_plugin_macos_permissions::init());
 
-    let updater_plugin = match std::env::var("TAURI_UPDATER_PUBLIC_KEY")
-        .or_else(|_| std::env::var("TAURI_SIGNING_PUBLIC_KEY"))
-    {
-        Ok(pubkey) if !pubkey.trim().is_empty() => {
-            tauri_plugin_updater::Builder::new().pubkey(pubkey).build()
-        }
-        _ => tauri_plugin_updater::Builder::new().build(),
+    let updater_plugin = match update::public_key_override() {
+        Some(pubkey) => tauri_plugin_updater::Builder::new().pubkey(pubkey).build(),
+        None => tauri_plugin_updater::Builder::new().build(),
     };
 
     builder
@@ -102,6 +118,14 @@ pub fn run() {
             commands::delete_clipboard_group,
             commands::import_clipboard_group_svg,
             commands::get_clipboard_item,
+            commands::get_baidu_ocr_config,
+            commands::set_baidu_ocr_config,
+            commands::test_baidu_ocr_connection,
+            commands::clear_baidu_ocr_config,
+            commands::get_zhipu_ocr_config,
+            commands::set_zhipu_ocr_config,
+            commands::test_zhipu_ocr_connection,
+            commands::clear_zhipu_ocr_config,
             commands::list_clipboard_apps,
             commands::list_all_apps,
             commands::add_clipboard_app_from_path,
@@ -113,21 +137,71 @@ pub fn run() {
             commands::save_clipboard_image_to_file,
             commands::get_file_icon_path,
             commands::write_to_clipboard,
+            commands::write_text_to_clipboard,
+            commands::write_color_to_clipboard,
+            #[cfg(target_os = "windows")]
+            commands::run_clipboard_command,
+            commands::paste_text,
             commands::paste_clipboard_item,
             commands::start_drag_clipboard_item,
             commands::toggle_clipboard_item_favorite,
             commands::toggle_clipboard_item_pinned,
             commands::delete_clipboard_item,
+            commands::delete_clipboard_items,
+            commands::set_clipboard_items_favorite,
+            commands::set_clipboard_items_group,
             commands::clear_clipboard_items,
+            commands::get_storage_type_stats,
+            commands::get_clipboard_statistics,
+            commands::get_clipboard_sync_status,
+            commands::get_device_transfer,
+            commands::save_device_transfer_preferences,
+            commands::save_device_transfer_peer,
+            commands::remove_device_transfer_peer,
+            commands::copy_device_transfer_details,
+            commands::parse_device_transfer_pairing,
+            commands::check_device_transfer_item,
+            commands::retry_device_transfer,
+            commands::open_device_transfer_files,
+            commands::send_device_transfer,
+            commands::export_sync_config,
+            commands::import_sync_config,
+            commands::clear_clipboard_statistics,
+            commands::get_storage_breakdown,
+            commands::vacuum_database,
+            commands::preview_clipboard_cleanup_by_types,
+            commands::delete_clipboard_items_by_types,
+            commands::prepare_clipboard_selection,
+            commands::merge_clipboard_items_to_text,
+            commands::get_paste_queue,
+            commands::clean_link_params,
+            commands::get_demo_mask_state,
+            commands::set_demo_mask_state,
+            commands::extend_paste_queue,
+            commands::remove_paste_queue_entries,
+            commands::reorder_paste_queue,
+            commands::paste_next_from_queue,
+            commands::undo_clipboard_delete,
+            commands::list_recycle_items,
+            commands::restore_recycle_item,
+            commands::purge_recycle_items,
+            commands::set_clipboard_item_expiry,
+            commands::process_expired_clipboard_items,
+            commands::recognize_clipboard_image,
             commands::update_clipboard_item_note,
+            commands::update_clipboard_item_content,
+            commands::get_clipboard_editable_text,
+            commands::update_clipboard_favorite_order,
             commands::update_clipboard_item_group,
             commands::open_clipboard_item_link,
+            commands::clean_clipboard_item_link,
             commands::reveal_clipboard_item,
             commands::show_window,
             commands::hide_window,
             commands::show_context_submenu,
             commands::hide_context_submenu,
             commands::hide_context_menus,
+            commands::context_menu_rendered,
             commands::get_context_menu_payload,
             commands::get_context_submenu_payload,
             commands::toggle_window,
@@ -149,18 +223,43 @@ pub fn run() {
             commands::set_clipboard_window_pinned,
             commands::set_clipboard_window_auto_hide_suspended,
             commands::set_clipboard_window_editing,
+            commands::set_clipboard_window_batch_mode,
+            #[cfg(target_os = "windows")]
+            commands::set_clipboard_window_text_selection,
             commands::show_clipboard_preview,
+            commands::clipboard_preview_rendered,
             commands::close_clipboard_preview,
             commands::get_clipboard_preview_state,
             commands::get_settings,
+            #[cfg(target_os = "linux")]
+            gnome_wayland::installation::get_gnome_wayland_status,
+            #[cfg(target_os = "linux")]
+            gnome_wayland::installation::setup_gnome_wayland,
             commands::suspend_global_shortcuts,
+            commands::get_global_shortcut_conflicts,
             commands::resume_global_shortcuts,
             commands::update_settings,
             commands::reset_settings,
+            commands::preview_history_cleanup,
+            commands::apply_history_limit,
             commands::export_history_backup,
             commands::inspect_history_backup,
             commands::take_pending_backup,
             commands::import_history_backup,
+            commands::get_s3_backup_config,
+            commands::set_s3_backup_config,
+            commands::update_cloud_sync,
+            commands::test_cloud_sync_connection,
+            commands::clear_s3_backup_config,
+            commands::test_s3_connection,
+            commands::s3_backup_now,
+            commands::sync_clipboard_now,
+            commands::list_s3_backups,
+            commands::upload_cloud_preferences,
+            commands::preview_cloud_preferences,
+            commands::apply_cloud_preferences,
+            commands::restore_s3_backup,
+            commands::delete_s3_backup,
             commands::get_storage_usage,
             commands::get_storage_location,
             commands::change_storage_location,
@@ -169,9 +268,10 @@ pub fn run() {
             commands::open_preference_directory,
             commands::get_autostart,
             commands::set_autostart,
-            commands::is_launched_via_autostart,
             commands::get_update_status,
             commands::check_for_updates,
+            commands::has_update_github_token,
+            commands::save_update_github_token,
             commands::download_update,
             commands::install_update,
             commands::skip_update_version,
@@ -181,7 +281,14 @@ pub fn run() {
             menu::clipboard_item::handle_menu_event(app, event.id().as_ref());
         })
         .setup(move |app| {
+            if let Err(err) = core::credentials::init() {
+                log::warn!("credential store initialization failed: {err}");
+            }
+
             let handle = app.handle().clone();
+
+            core::paths::init(&handle)?;
+            backup::recover_pending_overwrite(&core::paths::app_data_dir(&handle)?)?;
 
             // macOS：plugin 必须在 to_panel 前注册。
             #[cfg(target_os = "macos")]
@@ -194,6 +301,8 @@ pub fn run() {
             handle.manage(window_state_store);
 
             handle.manage(window::lifecycle::WindowLifecycleManager::new());
+            handle.manage(crate::commands::DemoMaskState::default());
+            handle.manage(crate::db::metrics::CategoryGapRegistry::default());
             update::init(&handle);
 
             let settings = settings::init(&handle).map_err(|err| {
@@ -208,6 +317,7 @@ pub fn run() {
                     err
                 })?;
                 handle_db.manage(db::DatabaseState::new(pool));
+                device_transfer::init(&handle_db);
                 clipboard::init(&handle_db)?;
                 Ok::<_, anyhow::Error>(())
             })?;
@@ -216,13 +326,39 @@ pub fn run() {
                 log::error!("global shortcut initialization failed: {err:?}");
                 err
             })?;
+            #[cfg(target_os = "linux")]
+            gnome_wayland::init(&handle);
 
             autostart::init(&handle).map_err(|err| {
                 log::error!("autostart initialization failed: {err:?}");
                 err
             })?;
-            if let Err(err) = autostart::sync_enabled(&handle, settings.general.auto_start) {
+            // 回落状态下的设置来自默认目录，不代表用户意图：不能拿它去改开机启动项。
+            if core::paths::is_storage_fallback_active(&handle) {
+                log::info!("autostart sync skipped: storage fallback active");
+            } else if let Err(err) = autostart::sync_enabled(&handle, settings.general.auto_start) {
                 log::warn!("autostart setting sync failed: {err}");
+            }
+
+            // S3 云端备份调度：低频轮询配置间隔，到点静默备份。
+            backup::s3::spawn_scheduler(handle.clone());
+
+            // 拼音检索列回填：老数据升级后补「全拼+首字母」索引（一次性，后台执行）。
+            {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let pool = handle.state::<crate::db::DatabaseState>().pool().await;
+                    match crate::db::items::backfill_pinyin(&pool).await {
+                        Ok(count) if count > 0 => {
+                            log::info!("pinyin index backfilled for {count} items");
+                        }
+                        Ok(_) => {}
+                        Err(err) => log::warn!("pinyin index backfill failed: {err}"),
+                    }
+                    // 使用统计日桶修剪（S01）：保留 365 天，失败不阻断启动。
+                    crate::commands::stats::prune_metrics_on_startup(&pool).await;
+                    // 回收站与到期条目由历史清理调度器处理。
+                });
             }
 
             if let Err(err) = tray::init(&handle, &settings) {
@@ -237,10 +373,8 @@ pub fn run() {
 
             menu::clipboard_item::init(&handle);
 
-            #[cfg(target_os = "windows")]
-            menu::context_window::init(&handle);
-
-            if !settings.onboarding.completed {
+            // 回落状态下默认目录的设置必然是「未完成引导」，不能当成首次启动。
+            if !settings.onboarding.completed && !core::paths::is_storage_fallback_active(&handle) {
                 if let Err(err) = window::open_onboarding(&handle) {
                     log::error!("open onboarding window failed: {err:?}");
                 }
@@ -248,10 +382,10 @@ pub fn run() {
 
             update::schedule_auto_check(&handle);
 
-            // Windows 冷启动文件关联：第一个实例从自身启动参数里取 `.ecopastebak` 路径。
+            // Windows / Linux 冷启动文件关联：从启动参数里取 `.ecopastebak` 路径。
             // 已运行时双击由 `single_instance` 回调处理；此处覆盖应用未启动时双击的冷启动场景，
             // 否则路径会被丢弃——程序被唤起但偏好窗口不弹。macOS 走 `RunEvent::Opened`，不经此路。
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             if let Some(path) = backup::backup_path_from_args(&std::env::args().collect::<Vec<_>>())
             {
                 if let Err(err) = backup::emit_received_backup(
@@ -330,7 +464,9 @@ pub fn run() {
 
 fn show_default_foreground_window(app_handle: &tauri::AppHandle) -> core::Result<()> {
     if let Some(settings_store) = app_handle.try_state::<settings::SettingsStore>() {
-        if !settings_store.snapshot().onboarding.completed {
+        if !settings_store.snapshot().onboarding.completed
+            && !core::paths::is_storage_fallback_active(app_handle)
+        {
             return window::open_onboarding(app_handle);
         }
     }

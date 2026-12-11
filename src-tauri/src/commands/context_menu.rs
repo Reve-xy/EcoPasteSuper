@@ -30,6 +30,7 @@ pub struct ContextMenuItemPayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextMenuShowPayload {
+    pub request_id: u64,
     pub item_id: String,
     pub is_favorite: bool,
     pub is_pinned: bool,
@@ -51,10 +52,22 @@ pub struct ContextSubmenuAnchor {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShowContextSubmenuInput {
+    #[serde(default)]
+    pub request_id: u64,
     pub action: ClipboardMenuAction,
     pub anchor: ContextSubmenuAnchor,
     pub groups: Vec<ContextSubmenuGroupInput>,
     pub item_id: String,
+}
+
+/// The calling webview has committed the rows for this request.
+#[tauri::command]
+pub async fn context_menu_rendered(window: tauri::WebviewWindow, request_id: u64) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    crate::menu::context_window::show_rendered(&window, request_id)?;
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, request_id);
+    Ok(())
 }
 
 /// Returns the latest pending root context-menu payload for a freshly rebuilt window.
@@ -90,7 +103,7 @@ pub async fn get_context_submenu_payload() -> Result<Option<ShowContextSubmenuIn
 pub async fn show_context_submenu(app: AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        crate::menu::context_window::show_submenu(&app, input)
+        crate::menu::context_window::show_submenu(&app, input).await
     }
 
     #[cfg(not(target_os = "windows"))]

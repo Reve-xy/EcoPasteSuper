@@ -1,13 +1,13 @@
 //! 复制成功提示音。音频字节直接 `include_bytes!` 打入二进制——
 //! 24KB 的 mp3 比额外维护 resource 路径 + 运行时文件 IO 简单。
 //!
-//! rodio 的 `OutputStream` 是 `!Send` 且必须存活到播放结束，所以每次播放都
+//! 音频设备句柄需要存活到播放结束，所以每次播放都
 //! 新开一条短命线程：建流 → 解码 → 播放 → sink 空了即释放。剪贴板事件频率
 //! 远低于音频开销（建流 ~ms 级），不必维护常驻 worker。
 
 use std::io::Cursor;
 
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::{Decoder, DeviceSinkBuilder, Player};
 use tauri::{AppHandle, Manager};
 
 use crate::settings::SettingsStore;
@@ -44,10 +44,11 @@ fn spawn_play() {
 }
 
 fn play_blocking() -> Result<(), String> {
-    let (_stream, handle) = OutputStream::try_default().map_err(|e| e.to_string())?;
-    let sink = Sink::try_new(&handle).map_err(|e| e.to_string())?;
-    let source = Decoder::new(Cursor::new(COPY_SOUND_BYTES)).map_err(|e| e.to_string())?;
-    sink.append(source);
-    sink.sleep_until_end();
+    let output = DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())?;
+    let player = Player::connect_new(output.mixer());
+    let source = Decoder::try_from(Cursor::new(COPY_SOUND_BYTES)).map_err(|e| e.to_string())?;
+    player.append(source);
+    player.sleep_until_end();
+
     Ok(())
 }

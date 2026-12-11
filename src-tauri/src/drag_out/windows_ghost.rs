@@ -16,24 +16,16 @@
 //! 必须在拥有窗口的线程（= Tauri 主线程）上调用——`RegisterDragDrop` /
 //! `RevokeDragDrop` 都有线程亲和性。
 
-use std::ffi::c_void;
-use std::iter::once;
-use std::sync::{Mutex, OnceLock};
-
 use tauri::WebviewWindow;
-use windows::core::{implement, ComInterface, IUnknown, Interface, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, POINTL};
+use windows::core::{implement, w, IUnknown, Interface, Ref, BOOL};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL};
 use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Ole::{
     IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper};
-use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetPropW};
-
-/// Win32 OLE 用这个 prop 名把原始 `IDropTarget` 挂在 HWND 上。
-/// 文档化于多个 MS 内部头文件 / Shell sample，世面上的 drop target wrapper 都依赖这个约定。
-const PROP_DROP_TARGET: &str = "OleDropTargetInterface";
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetPropW, SetPropW};
 
 #[implement(IDropTarget)]
 struct ForwardingDropTarget {
@@ -43,10 +35,10 @@ struct ForwardingDropTarget {
 }
 
 #[allow(non_snake_case)]
-impl IDropTarget_Impl for ForwardingDropTarget {
+impl IDropTarget_Impl for ForwardingDropTarget_Impl {
     fn DragEnter(
         &self,
-        pdataobj: Option<&IDataObject>,
+        pdataobj: Ref<'_, IDataObject>,
         grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
@@ -54,9 +46,12 @@ impl IDropTarget_Impl for ForwardingDropTarget {
         unsafe {
             let p = POINT { x: pt.x, y: pt.y };
             let effect = *pdweffect;
-            let _ = self.helper.DragEnter(self.hwnd, pdataobj, &p, effect);
+            let _ = self
+                .helper
+                .DragEnter(self.hwnd, pdataobj.as_ref(), &p, effect);
 
-            self.inner.DragEnter(pdataobj, grfkeystate, *pt, pdweffect)
+            self.inner
+                .DragEnter(pdataobj.as_ref(), grfkeystate, *pt, pdweffect)
         }
     }
 
@@ -85,7 +80,7 @@ impl IDropTarget_Impl for ForwardingDropTarget {
 
     fn Drop(
         &self,
-        pdataobj: Option<&IDataObject>,
+        pdataobj: Ref<'_, IDataObject>,
         grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
@@ -93,27 +88,12 @@ impl IDropTarget_Impl for ForwardingDropTarget {
         unsafe {
             let p = POINT { x: pt.x, y: pt.y };
             let effect = *pdweffect;
-            let _ = self.helper.Drop(pdataobj, &p, effect);
+            let _ = self.helper.Drop(pdataobj.as_ref(), &p, effect);
 
-            self.inner.Drop(pdataobj, grfkeystate, *pt, pdweffect)
+            self.inner
+                .Drop(pdataobj.as_ref(), grfkeystate, *pt, pdweffect)
         }
     }
-}
-
-/// 进程级一次性安装：包装剪贴板窗口及其所有子窗（含 WebView2 内部）注册的 IDropTarget。
-///
-/// 用 OnceLock 兜底——WebView2 的子窗注册是异步的，所以本函数应该在窗口已显示、
-/// 用户首次触发拖拽时调用，那时 WebView2 已 ready；万一更早调用没有捕到，
-/// 后续靠 [`WRAPPED_TARGETS`] 也能识别重复并补装。
-static GHOST_INSTALL_RESULT: Mutex<bool> = Mutex::new(false);
-
-/// 记录我们已经包装过的「原始」IDropTarget raw 指针（注意：不是我们的 wrapper 指针）。
-/// 用于幂等：第二次进入 [`install_for_window`] 时若发现某 HWND 当前 prop 指向
-/// 我们包装过的某个 inner，就跳过——避免对自己再包一层。
-static WRAPPED_INNERS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
-
-fn wrapped_inners() -> &'static Mutex<Vec<usize>> {
-    WRAPPED_INNERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// 给指定 Tauri 窗口的整棵 HWND 树安装 ghost drop target 包装。
@@ -122,20 +102,12 @@ pub fn install_for_window(window: &WebviewWindow) {
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
-    // Tauri 暴露的 HWND 来自更新版 `windows` crate（内部是 *mut c_void），
-    // 我们这里依赖的是 windows 0.52（HWND 内部是 isize）——按裸指针的整数值平转换即可。
-    let hwnd = HWND(raw_hwnd.0 as isize);
+    let hwnd = HWND(raw_hwnd.0);
 
     unsafe {
         try_wrap_hwnd(hwnd);
         // EnumChildWindows 默认会遍历整棵后代树（不仅是直接子窗）。
-        let _ = EnumChildWindows(hwnd, Some(enum_child_proc), LPARAM(0));
-    }
-
-    let mut installed = GHOST_INSTALL_RESULT.lock().unwrap();
-    if !*installed {
-        *installed = true;
-        log::debug!("drag ghost: installed on clipboard window tree");
+        let _ = EnumChildWindows(Some(hwnd), Some(enum_child_proc), LPARAM(0));
     }
 }
 
@@ -149,29 +121,16 @@ extern "system" fn enum_child_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
 /// 取 HWND 上现存的 IDropTarget，包一层 `ForwardingDropTarget` 重新注册。
 /// 若该 HWND 没注册过 drop target，或 inner 已经是我们的（避免自嵌套），直接跳过。
 unsafe fn try_wrap_hwnd(hwnd: HWND) {
-    let prop_w: Vec<u16> = PROP_DROP_TARGET.encode_utf16().chain(once(0)).collect();
-    let handle = GetPropW(hwnd, PCWSTR(prop_w.as_ptr()));
-    if handle.is_invalid() || handle.0 == 0 {
+    let target_property = w!("OleDropTargetInterface");
+    let wrapper_property = w!("EcoPasteSuper.DragPreviewDropTarget");
+    let handle = GetPropW(hwnd, target_property);
+    if handle.is_invalid() || handle == GetPropW(hwnd, wrapper_property) {
         return;
-    }
-
-    let raw = handle.0 as *mut c_void;
-    if raw.is_null() {
-        return;
-    }
-
-    // 已经包装过的 inner 不要再二次包装（每个 inner 只允许出现一次）。
-    {
-        let inners = wrapped_inners().lock().unwrap();
-        if inners.contains(&(raw as usize)) {
-            return;
-        }
     }
 
     // GetProp 给我们的是借用指针，没 AddRef；用 from_raw_borrowed 借出 IUnknown，
     // 再 cast 到 IDropTarget——cast 内部走 QueryInterface 会 AddRef，得到一份强引用。
-    let raw_ref = &raw;
-    let Some(unk) = IUnknown::from_raw_borrowed(raw_ref) else {
+    let Some(unk) = IUnknown::from_raw_borrowed(&handle.0) else {
         return;
     };
     let Ok(inner) = unk.cast::<IDropTarget>() else {
@@ -188,7 +147,7 @@ unsafe fn try_wrap_hwnd(hwnd: HWND) {
         };
 
     let wrapper: IDropTarget = ForwardingDropTarget {
-        inner,
+        inner: inner.clone(),
         helper,
         hwnd,
     }
@@ -196,15 +155,23 @@ unsafe fn try_wrap_hwnd(hwnd: HWND) {
 
     // 先 Revoke 才能 Register 新目标；Revoke 会 Release 原 inner 一次，但我们前面
     // 通过 cast 已经多 AddRef 了一份，余额仍为 +1，inner 不会被释放。
-    let _ = RevokeDragDrop(hwnd);
+    if let Err(err) = RevokeDragDrop(hwnd) {
+        log::debug!("drag ghost: could not replace the current drop target: {err}");
+        return;
+    }
     if let Err(err) = RegisterDragDrop(hwnd, &wrapper) {
-        log::warn!(
-            "drag ghost: RegisterDragDrop on hwnd {:?} failed: {err}",
-            hwnd.0
-        );
+        log::warn!("drag ghost: RegisterDragDrop failed: {err}");
+        if let Err(err) = RegisterDragDrop(hwnd, &inner) {
+            log::warn!("drag ghost: could not restore the original drop target: {err}");
+        }
         return;
     }
 
-    wrapped_inners().lock().unwrap().push(raw as usize);
-    log::debug!("drag ghost: wrapped IDropTarget on hwnd {:?}", hwnd.0);
+    // 注册后窗口属性已指向包装层。按当前 HWND 记录该值，以便 WebView 重建后自然失效。
+    let registered = GetPropW(hwnd, target_property);
+    if !registered.is_invalid() {
+        if let Err(err) = SetPropW(hwnd, wrapper_property, Some(registered)) {
+            log::debug!("drag ghost: could not remember the registered drop target: {err}");
+        }
+    }
 }

@@ -21,6 +21,9 @@ pub enum ClipboardSubKind {
     Email,
     Color,
     Path,
+    Code,
+    Command,
+    Markdown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
@@ -29,6 +32,20 @@ pub enum ClipboardSubKind {
 pub enum Platform {
     Macos,
     Windows,
+    Linux,
+}
+
+impl Platform {
+    pub(crate) const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        return Self::Macos;
+        #[cfg(target_os = "windows")]
+        return Self::Windows;
+        #[cfg(target_os = "linux")]
+        return Self::Linux;
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        compile_error!("EcoPaste supports macOS, Windows and Linux");
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -37,6 +54,9 @@ pub struct ClipboardItem {
     pub id: String,
     pub kind: ClipboardKind,
     pub sub_kind: Option<ClipboardSubKind>,
+    /// `sub_kind = code` 时的语言标识（json/svg/rust/python 等，Shiki 语法名）。
+    /// 其它子类型为 `None`。
+    pub code_language: Option<String>,
     pub group_id: Option<String>,
     /// 复制时的来源应用 id（macOS = bundle id，Windows = 可执行文件绝对路径）；
     /// 监听 / 命令链路若未能取到前台应用则为 `None`。引用 `clipboard_apps(id)`，
@@ -57,6 +77,8 @@ pub struct ClipboardItem {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub use_count: i64,
+    /// 收藏手动排序权重；NULL = 未手动排过。数值越大越靠前。
+    pub favorite_order: Option<i64>,
     pub is_favorite: bool,
     pub is_pinned: bool,
     /// 命中敏感内容规则且被收录的条目；展示是否脱敏由当前设置决定。
@@ -65,6 +87,16 @@ pub struct ClipboardItem {
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// 变更版本戳（增量同步游标）：内容或元数据变化时由写路径刷新；
+    /// 与 `updated_at`（内容复用时间）解耦。NULL = 存量行未变更。
+    /// 列表 SELECT 不取该列，`#[sqlx(default)]` 保证 FromRow 缺列不报错。
+    #[sqlx(default)]
+    #[serde(default)]
+    pub sync_rev: Option<DateTime<Utc>>,
+    /// 本机显式到期时间，由列表查询返回。
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 
     /// 来源应用名称。仅 list 查询通过 LEFT JOIN `clipboard_apps` 填充；
     /// 单条 `SELECT_ITEM` 路径与 `INSERT` 不读不写，`#[sqlx(default)]` 保证缺列时为 `None`。
@@ -131,6 +163,8 @@ pub enum ClipboardAction {
     SaveImage,
     /// 在浏览器打开链接（`sub_kind = url`）。
     OpenLink,
+    /// 清理链接跟踪参数并复制结果（`sub_kind = url`，E06）。
+    CleanLink,
     /// 调起邮件客户端（`sub_kind = email`）。
     SendEmail,
     /// 在 Finder 中显示（macOS，`sub_kind = path` 或 `kind = files`）。
@@ -141,8 +175,20 @@ pub enum ClipboardAction {
     ToggleFavorite,
     /// 切换置顶（恒在；前端按 `is_pinned` 切「置顶 / 取消置顶」文案）。
     TogglePinned,
+    /// 运行指令（`sub_kind = command`，Windows）。
+    RunCommand,
+    /// 按指定格式粘贴颜色：HEX（`sub_kind = color`）。
+    PasteColorHex,
+    /// 按指定格式粘贴颜色：RGB（`sub_kind = color`）。
+    PasteColorRgb,
+    /// 按指定格式粘贴颜色：CMYK（`sub_kind = color`）。
+    PasteColorCmyk,
+    /// 编辑内容（二次编辑，恒在；前端弹编辑器）。
+    EditContent,
     /// 编辑备注（恒在）。
     EditNote,
+    /// 查看、设置或取消记录到期时间。
+    EditExpiry,
     /// 删除条目（恒在）。
     Delete,
 }
@@ -192,6 +238,7 @@ pub struct ClipboardGroup {
     pub name: String,
     pub icon: String,
     pub is_hidden: bool,
+    pub retention_days: Option<u32>,
     pub sort_order: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -207,6 +254,8 @@ pub enum ClipboardItemSort {
     UpdatedAt,
     #[serde(rename = "useCountDesc")]
     UseCount,
+    #[serde(rename = "favoriteOrder")]
+    FavoriteOrder,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +270,14 @@ pub struct ClipboardItemQuery {
     pub group: Option<ClipboardGroupFilter>,
     pub keyword: Option<String>,
     pub sort: ClipboardItemSort,
+    /// 按来源应用过滤，接受 clipboard_apps.id 或历史面板的包系列筛选 id。
+    pub source_app_id: Option<String>,
+    /// 在文本条目中按链接或富文本筛选，可与其他条件组合。
+    pub text_filter: Option<ClipboardTextFilter>,
+    /// 按采集时间过滤的下界（含）；与 `created_before` 可单独使用。
+    pub created_after: Option<DateTime<Utc>>,
+    /// 按采集时间过滤的上界（含）。
+    pub created_before: Option<DateTime<Utc>>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -236,6 +293,13 @@ pub enum ClipboardGroupFilter {
     Favorite,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipboardTextFilter {
+    Link,
+    RichText,
+}
+
 impl Default for ClipboardItemQuery {
     fn default() -> Self {
         Self {
@@ -246,10 +310,25 @@ impl Default for ClipboardItemQuery {
             group: None,
             keyword: None,
             sort: ClipboardItemSort::UpdatedAt,
+            source_app_id: None,
+            text_filter: None,
+            created_after: None,
+            created_before: None,
             limit: 20,
             offset: 0,
         }
     }
+}
+
+/// 列表项 + 可选命中片段（关键词查询时由后端从全文生成，P04）。
+/// `serde(flatten)` 保持前端拿到的仍是平铺的条目字段，另附 `matchSnippet`。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardListEntry {
+    #[serde(flatten)]
+    pub item: ClipboardItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_snippet: Option<String>,
 }
 
 /// 列表查询的一页结果：项 + 当前过滤下的总数 + 是否还有下一页。
@@ -259,7 +338,17 @@ impl Default for ClipboardItemQuery {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItemPage {
-    pub list: Vec<ClipboardItem>,
+    pub list: Vec<ClipboardListEntry>,
     pub total: i64,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<ClipboardPageAnchor>,
+}
+
+/// 锚点条目在完整筛选结果中的位置，以及本页的起始偏移。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardPageAnchor {
+    pub index: i64,
+    pub offset: i64,
 }

@@ -10,6 +10,8 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 use crate::core::Result;
 
 const STATE_FILENAME: &str = "window-state.json";
+/// 主窗口与持久化设置窗口的最小可恢复边长。短生命周期的预览和菜单允许更小尺寸。
+const MIN_PERSISTED_WINDOW_SIDE: u32 = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
@@ -17,6 +19,20 @@ pub struct WindowState {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl WindowState {
+    /// 存档中的近零尺寸来自原生窗口过渡状态；主窗口和常驻窗口需要完整几何。
+    fn is_restorable(&self, label: &str) -> bool {
+        let minimum = match label {
+            super::CLIPBOARD_WINDOW_LABEL
+            | super::PREFERENCE_WINDOW_LABEL
+            | super::UPDATE_WINDOW_LABEL
+            | super::ONBOARDING_WINDOW_LABEL => MIN_PERSISTED_WINDOW_SIDE,
+            _ => 1,
+        };
+        self.width >= minimum && self.height >= minimum
+    }
 }
 
 pub struct WindowStateStore {
@@ -55,6 +71,10 @@ impl WindowStateStore {
     }
 
     pub fn save(&self, label: &str, state: WindowState) -> Result<()> {
+        if !state.is_restorable(label) {
+            return Ok(());
+        }
+
         let mut states = self.states.lock().unwrap_or_else(|poisoned| {
             log::error!("window state mutex poisoned on save, recovering");
             poisoned.into_inner()
@@ -73,22 +93,32 @@ impl WindowStateStore {
             log::error!("window state mutex poisoned on get, recovering");
             poisoned.into_inner()
         });
-        states.get(label).cloned()
+        states
+            .get(label)
+            .filter(|state| state.is_restorable(label))
+            .cloned()
     }
 
-    /// 数据目录热切换后重新绑定窗口状态文件，并重新读取新目录里的状态。
-    pub fn rebase(&self, app: &AppHandle) -> Result<()> {
-        let dir = crate::core::paths::state_dir(app)?;
+    /// 在发布新数据根之前加载目标目录的窗口状态。
+    pub(crate) fn prepare_rebase(dir: PathBuf) -> Result<(PathBuf, HashMap<String, WindowState>)> {
         fs::create_dir_all(&dir).with_context(|| format!("failed to create dir at {dir:?}"))?;
         let path = dir.join(STATE_FILENAME);
-        let next_states = load_states(&path);
+        let states = load_states(&path);
 
-        *self.path.write().expect("window state path poisoned") = path;
-        *self.states.lock().unwrap_or_else(|poisoned| {
+        Ok((path, states))
+    }
+
+    /// 把已加载的窗口状态和对应文件路径一起应用到活动仓库。
+    pub(crate) fn apply_rebase(
+        &self,
+        (path, next_states): (PathBuf, HashMap<String, WindowState>),
+    ) {
+        let mut states = self.states.lock().unwrap_or_else(|poisoned| {
             log::error!("window state mutex poisoned on rebase, recovering");
             poisoned.into_inner()
-        }) = next_states;
-        Ok(())
+        });
+        *self.path.write().expect("window state path poisoned") = path;
+        *states = next_states;
     }
 
     fn path(&self) -> PathBuf {
@@ -123,6 +153,10 @@ pub fn save_window_state(app: &AppHandle, label: &str) -> Result<()> {
         .get_webview_window(label)
         .ok_or_else(|| anyhow::anyhow!("window not found: {label}"))?;
 
+    if window.is_minimized().map_err(|err| anyhow::anyhow!(err))? {
+        return Ok(());
+    }
+
     let pos = window.outer_position().map_err(|e| anyhow::anyhow!(e))?;
     let size = window.inner_size().map_err(|e| anyhow::anyhow!(e))?;
 
@@ -138,9 +172,9 @@ pub fn save_window_state(app: &AppHandle, label: &str) -> Result<()> {
     )
 }
 
-/// 恢复窗口的尺寸 + 位置。无存档返回 `Ok(false)`。
+/// 恢复窗口位置；剪贴板窗口使用创建时的固定尺寸，其它窗口恢复存档尺寸。无存档返回 `Ok(false)`。
 ///
-/// 始终恢复存档尺寸；位置在恢复前校验是否仍位于可用显示器范围内：
+/// 其它窗口恢复合法存档尺寸；位置在恢复前校验是否仍位于可用显示器范围内：
 /// 若上次所在显示器已被拔出，则 fallback 到当前光标所在屏幕的中心，
 /// 避免窗口出现在不可见的虚拟坐标区域。
 pub fn restore_window_state(app: &AppHandle, label: &str) -> Result<bool> {
@@ -153,9 +187,11 @@ pub fn restore_window_state(app: &AppHandle, label: &str) -> Result<bool> {
         .get_webview_window(label)
         .ok_or_else(|| anyhow::anyhow!("window not found: {label}"))?;
 
-    window
-        .set_size(PhysicalSize::new(state.width, state.height))
-        .map_err(|e| anyhow::anyhow!(e))?;
+    if label != super::CLIPBOARD_WINDOW_LABEL {
+        window
+            .set_size(PhysicalSize::new(state.width, state.height))
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
 
     let monitors = window
         .available_monitors()
@@ -177,4 +213,57 @@ pub fn restore_window_state(app: &AppHandle, label: &str) -> Result<bool> {
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degraded_geometry_does_not_replace_the_last_valid_window_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(STATE_FILENAME);
+        let store = WindowStateStore {
+            path: RwLock::new(path.clone()),
+            states: Mutex::new(HashMap::new()),
+        };
+        let label = super::super::PREFERENCE_WINDOW_LABEL;
+        let valid = WindowState {
+            x: 30,
+            y: 40,
+            width: 960,
+            height: 600,
+        };
+        store.save(label, valid.clone()).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        store
+            .save(label, WindowState { height: 0, ..valid })
+            .unwrap();
+
+        assert_eq!(store.get(label).unwrap().height, 600);
+        assert_eq!(fs::read(path).unwrap(), on_disk);
+    }
+
+    #[test]
+    fn restore_rejects_old_degraded_geometry_and_keeps_small_overlay_states() {
+        let directory = tempfile::tempdir().unwrap();
+        let label = super::super::PREFERENCE_WINDOW_LABEL;
+        let preview = super::super::CLIPBOARD_PREVIEW_WINDOW_LABEL;
+        let small = WindowState {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        let store = WindowStateStore {
+            path: RwLock::new(directory.path().join(STATE_FILENAME)),
+            states: Mutex::new(HashMap::from([
+                (label.to_owned(), small.clone()),
+                (preview.to_owned(), small),
+            ])),
+        };
+
+        assert!(store.get(label).is_none());
+        assert_eq!(store.get(preview).unwrap().width, 1);
+    }
 }

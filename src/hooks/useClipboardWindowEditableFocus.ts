@@ -3,6 +3,7 @@ import { setClipboardWindowEditing } from "@/commands";
 import { isWinClipboardWindow } from "@/utils/is";
 
 const EDITABLE_BLUR_RESTORE_DELAY_MS = 80;
+export const CLIPBOARD_WINDOW_EDITING_SCOPE_CLASS = "clipboard-window-editing";
 
 export const prepareClipboardWindowEditableFocus = async () => {
   if (!isWinClipboardWindow()) return;
@@ -11,7 +12,7 @@ export const prepareClipboardWindowEditableFocus = async () => {
 };
 
 /**
- * Windows 剪贴板窗口输入控件激活期间临时允许窗口聚焦，编辑结束后恢复不可聚焦。
+ * Windows 剪贴板窗口在输入控件或指定表单内临时允许聚焦，离开后恢复不可聚焦。
  */
 export const useClipboardWindowEditableFocus = () => {
   useEffect(() => {
@@ -46,6 +47,12 @@ export const useClipboardWindowEditableFocus = () => {
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      if (isClipboardWindowEditingScope(event.target)) {
+        clearRestoreTimer();
+        void setEditing(true);
+        return;
+      }
+
       const target = findEditableElement(event.target);
       if (!target) return;
 
@@ -53,8 +60,7 @@ export const useClipboardWindowEditableFocus = () => {
     };
 
     const handleFocusIn = (event: FocusEvent) => {
-      const target = findEditableElement(event.target);
-      if (!target) return;
+      if (!canKeepWindowFocus(event.target)) return;
 
       clearRestoreTimer();
       void setEditing(true);
@@ -65,7 +71,7 @@ export const useClipboardWindowEditableFocus = () => {
 
       restoreTimer = window.setTimeout(() => {
         restoreTimer = 0;
-        if (findEditableElement(document.activeElement)) return;
+        if (canKeepWindowFocus(document.activeElement)) return;
 
         void setEditing(false);
       }, EDITABLE_BLUR_RESTORE_DELAY_MS);
@@ -95,6 +101,20 @@ export const useClipboardWindowEditableFocus = () => {
     };
   }, []);
 };
+
+export function isClipboardWindowEditingScope(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    Boolean(target.closest(`.${CLIPBOARD_WINDOW_EDITING_SCOPE_CLASS}`))
+  );
+}
+
+function canKeepWindowFocus(target: EventTarget | null) {
+  return (
+    isClipboardWindowEditingScope(target) ||
+    Boolean(findEditableElement(target))
+  );
+}
 
 function findEditableElement(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element)) return null;

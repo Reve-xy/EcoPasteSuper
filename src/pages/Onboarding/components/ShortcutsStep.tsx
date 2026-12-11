@@ -12,7 +12,20 @@ import type { Settings } from "@/types/settings";
 import OnboardingPreferenceCard from "./OnboardingPreferenceCard";
 import OnboardingStepLayout from "./OnboardingStepLayout";
 
-const SHORTCUT_SETTINGS = findPreferenceSectionSettings("globalShortcuts");
+/**
+ * 引导里只留首次使用就要知道的快捷键项，保证固定高度的窗口一屏放得下：
+ * 纯文本粘贴可以之后再到偏好里配，角标显示是与快捷键无关的显示选项。
+ */
+const DEFERRED_SHORTCUT_SETTINGS = new Set([
+  "shortcuts.pastePlain",
+  "shortcuts.showHints",
+]);
+
+const SHORTCUT_SETTINGS = findPreferenceSectionSettings(
+  "globalShortcuts",
+).filter((setting) => {
+  return !DEFERRED_SHORTCUT_SETTINGS.has(setting.id);
+});
 
 const ShortcutsStep: FC = () => {
   const { t } = useTranslation("onboarding");
@@ -23,7 +36,7 @@ const ShortcutsStep: FC = () => {
     setting: PreferenceSetting,
     value: SettingValue,
   ) => {
-    await commitSettingChange(setting, value);
+    return commitSettingChange(setting, value);
   };
 
   return (

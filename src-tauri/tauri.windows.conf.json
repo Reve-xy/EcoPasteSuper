@@ -1,13 +1,20 @@
 {
   "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis"],
     "windows": {
       "digestAlgorithm": "sha256",
       "nsis": {
         "displayLanguageSelector": true,
+        "headerImage": "assets/installer/header.bmp",
+        "installerIcon": "icons/icon.ico",
         "installMode": "both",
-        "languages": ["English", "SimpChinese"]
+        "languages": ["English", "SimpChinese"],
+        "sidebarImage": "assets/installer/sidebar.bmp",
+        "uninstallerIcon": "icons/icon.ico"
       }
     }
   },
-  "identifier": "com.ayangweb.eco-paste"
+  "identifier": "com.reve.ecp-paste-super"
 }

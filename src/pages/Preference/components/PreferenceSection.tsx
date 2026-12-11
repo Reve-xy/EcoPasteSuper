@@ -1,4 +1,3 @@
-import { motion } from "motion/react";
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -11,12 +10,14 @@ import type { Settings } from "@/types/settings";
 import type {
   PreferenceSection as PreferenceSectionModel,
   PreferenceSetting,
-  SettingValue,
+  PreferenceSettingChangeHandler,
 } from "../types/preferences";
 import { translatePreferenceSection } from "../utils/preferenceI18n";
-import PreferenceCountTag from "./PreferenceCountTag";
+import CloudSyncSettings from "./CloudSyncSettings";
+import DeviceTransferSettings from "./DeviceTransferSettings";
 import PreferenceSettingRow from "./PreferenceSettingRow";
 import SourceAppsTransfer from "./SourceAppsTransfer";
+import StorageDashboard from "./StorageDashboard";
 
 interface PreferenceSectionProps {
   highlightedSettingId: string | null;
@@ -32,7 +33,8 @@ interface PreferenceSectionProps {
       | CleanCacheResult
       | ExportHistoryBackupResult,
   ) => void;
-  onChange: (setting: PreferenceSetting, value: SettingValue) => Promise<void>;
+  onChange: PreferenceSettingChangeHandler;
+  onStorageCleaned: () => void;
 }
 
 interface SectionVisual {
@@ -53,45 +55,48 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
     storageLocation,
     onActionComplete,
     onChange,
+    onStorageCleaned,
   } = props;
   const visual = resolveSectionVisual(section.id);
   const sourceAppsSettings = resolveSourceAppsSettings(section.settings);
 
+  if (section.id === "cloudSync") {
+    return <CloudSyncSettings />;
+  }
+
+  if (section.id === "deviceTransfer") {
+    return (
+      <DeviceTransferSettings
+        highlightedSettingId={highlightedSettingId}
+        highlightToken={highlightToken}
+      />
+    );
+  }
+
   if (sourceAppsSettings) {
     return (
-      <motion.section
-        animate={{ opacity: 1 }}
-        className="relative flex min-h-0 flex-1 scroll-mt-5 flex-col rounded-2 border border-ant-border-secondary bg-ant-container p-4"
+      <section
+        // 等高双栏需要确定高度：flex-1 填满，最矮 18rem，再矮就交给外层滚动
+        className="relative flex min-h-72 flex-1 scroll-mt-5 flex-col rounded-2 border border-ant-border-secondary bg-ant-container p-4"
         id={section.id}
-        initial={{ opacity: 0 }}
-        transition={{
-          duration: shouldReduceMotion ? 0 : 0.12,
-          ease: "easeOut",
-        }}
       >
         <SourceAppsTransfer
           excludedAppsSetting={sourceAppsSettings.excludedApps}
           onChange={onChange}
           settings={settings}
         />
-      </motion.section>
+      </section>
     );
   }
 
   return (
-    <motion.section
-      animate={{ opacity: 1 }}
+    <section
       className="relative scroll-mt-5 overflow-hidden rounded-2 border border-ant-border-secondary bg-ant-container"
       id={section.id}
-      initial={{ opacity: 0 }}
-      transition={{
-        duration: shouldReduceMotion ? 0 : 0.12,
-        ease: "easeOut",
-      }}
     >
-      <div className="relative flex items-center justify-between gap-4 border-ant-split border-b bg-ant-container px-4 py-3.5">
+      <div className="relative flex items-center gap-4 border-ant-split border-b bg-ant-container px-4 py-2">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center text-ant-primary text-xl">
+          <span className="flex size-7 shrink-0 items-center justify-center text-ant-primary-text text-lg">
             <i aria-hidden="true" className={visual.icon} />
           </span>
 
@@ -101,11 +106,11 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
             </h2>
           </div>
         </div>
-
-        <PreferenceCountTag>
-          {t("common:units.items", { count: section.settings.length })}
-        </PreferenceCountTag>
       </div>
+
+      {section.id === "localData" ? (
+        <StorageDashboard onCleaned={onStorageCleaned} />
+      ) : null}
 
       <div>
         {section.settings.map((setting) => {
@@ -124,7 +129,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
           );
         })}
       </div>
-    </motion.section>
+    </section>
   );
 };
 

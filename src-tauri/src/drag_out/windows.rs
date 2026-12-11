@@ -21,24 +21,27 @@ use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
 
 use tauri::WebviewWindow;
-use windows::core::{implement, Error as WinError, HRESULT, HSTRING, PCWSTR};
+use windows::core::{implement, Error as WinError, Ref, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
+    GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
     E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED, S_OK,
 };
 use windows::Win32::System::Com::{
-    IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DVASPECT_CONTENT,
-    FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
+    DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{
-    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_FIXED,
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, ReleaseStgMedium, CF_UNICODETEXT,
     DROPEFFECT, DROPEFFECT_COPY,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
 use crate::core::{AppError, Result};
 
@@ -48,9 +51,8 @@ static CF_RTF: OnceLock<u16> = OnceLock::new();
 
 fn ensure_ole_init() {
     OLE_INIT.call_once(|| unsafe {
-        // 与 drag-rs 一致：传 Some(null_mut)。windows v0.52 的 OleInitialize 签名为
-        // Option<*mut c_void>；进程级一次性初始化，全程不 Uninitialize。
-        let _ = OleInitialize(Some(std::ptr::null_mut()));
+        // 进程级一次性初始化，全程不 Uninitialize。
+        let _ = OleInitialize(None);
     });
 }
 
@@ -118,8 +120,13 @@ fn build_cf_html_payload(html: &str) -> Vec<u8> {
 /// 把字节缓冲拷到新的 HGLOBAL，包装成 STGMEDIUM 返回。
 fn bytes_to_stgmedium(bytes: &[u8]) -> windows::core::Result<STGMEDIUM> {
     unsafe {
-        let handle = GlobalAlloc(GMEM_FIXED, bytes.len())?;
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let ptr = GlobalLock(handle) as *mut u8;
+        if ptr.is_null() {
+            let err = WinError::from_thread();
+            let _ = GlobalFree(Some(handle));
+            return Err(err);
+        }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         let _ = GlobalUnlock(handle);
 
@@ -138,28 +145,12 @@ unsafe fn clone_hglobal_medium(src: &STGMEDIUM) -> windows::core::Result<STGMEDI
     let size = GlobalSize(src_handle);
     let src_ptr = GlobalLock(src_handle) as *const u8;
     if src_ptr.is_null() {
-        return Err(WinError::new(E_NOTIMPL, HSTRING::new()));
+        return Err(WinError::new(E_NOTIMPL, ""));
     }
 
-    let new_handle = match GlobalAlloc(GMEM_FIXED, size) {
-        Ok(h) => h,
-        Err(err) => {
-            let _ = GlobalUnlock(src_handle);
-            return Err(err);
-        }
-    };
-    let dst_ptr = GlobalLock(new_handle) as *mut u8;
-    std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, size);
-    let _ = GlobalUnlock(new_handle);
+    let result = bytes_to_stgmedium(std::slice::from_raw_parts(src_ptr, size));
     let _ = GlobalUnlock(src_handle);
-
-    Ok(STGMEDIUM {
-        tymed: TYMED_HGLOBAL.0 as u32,
-        u: STGMEDIUM_0 {
-            hGlobal: new_handle,
-        },
-        pUnkForRelease: std::mem::ManuallyDrop::new(None),
-    })
+    result
 }
 
 /// `IDragSourceHelper::InitializeFromBitmap` 内部会用 `SetData` 把若干私有格式
@@ -212,7 +203,7 @@ impl RichDataObject {
     /// 判定 FORMATETC 是否落在我们支持的某个格式上。
     fn supported_format(&self, format: *const FORMATETC) -> Option<u16> {
         let fmt = unsafe { format.as_ref()? };
-        if fmt.tymed as i32 != TYMED_HGLOBAL.0 || fmt.dwAspect != DVASPECT_CONTENT.0 {
+        if fmt.tymed & TYMED_HGLOBAL.0 as u32 == 0 || fmt.dwAspect != DVASPECT_CONTENT.0 {
             return None;
         }
         if fmt.cfFormat == CF_UNICODETEXT.0 {
@@ -247,12 +238,12 @@ impl RichDataObject {
                 return bytes_to_stgmedium(b);
             }
         }
-        Err(WinError::new(DV_E_FORMATETC, HSTRING::new()))
+        Err(WinError::new(DV_E_FORMATETC, ""))
     }
 }
 
 #[allow(non_snake_case)]
-impl IDataObject_Impl for RichDataObject {
+impl IDataObject_Impl for RichDataObject_Impl {
     fn GetData(&self, pformatetc: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
         if let Some(cf) = self.supported_format(pformatetc) {
             return self.alloc_for(cf);
@@ -264,13 +255,13 @@ impl IDataObject_Impl for RichDataObject {
         let req = unsafe {
             match pformatetc.as_ref() {
                 Some(f) => *f,
-                None => return Err(WinError::new(DV_E_FORMATETC, HSTRING::new())),
+                None => return Err(WinError::new(DV_E_FORMATETC, "")),
             }
         };
         let extras = self
             .extras
             .lock()
-            .map_err(|_| WinError::new(E_NOTIMPL, HSTRING::new()))?;
+            .map_err(|_| WinError::new(E_NOTIMPL, ""))?;
         for entry in extras.iter() {
             if entry.format.cfFormat == req.cfFormat
                 && (entry.format.tymed & req.tymed) != 0
@@ -279,10 +270,10 @@ impl IDataObject_Impl for RichDataObject {
                 if entry.medium.tymed == TYMED_HGLOBAL.0 as u32 {
                     return unsafe { clone_hglobal_medium(&entry.medium) };
                 }
-                return Err(WinError::new(DV_E_FORMATETC, HSTRING::new()));
+                return Err(WinError::new(DV_E_FORMATETC, ""));
             }
         }
-        Err(WinError::new(DV_E_FORMATETC, HSTRING::new()))
+        Err(WinError::new(DV_E_FORMATETC, ""))
     }
 
     fn GetDataHere(
@@ -290,7 +281,7 @@ impl IDataObject_Impl for RichDataObject {
         _pformatetc: *const FORMATETC,
         _pmedium: *mut STGMEDIUM,
     ) -> windows::core::Result<()> {
-        Err(WinError::new(E_NOTIMPL, HSTRING::new()))
+        Err(WinError::new(E_NOTIMPL, ""))
     }
 
     fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
@@ -302,7 +293,11 @@ impl IDataObject_Impl for RichDataObject {
         };
         if let Ok(extras) = self.extras.lock() {
             for entry in extras.iter() {
-                if entry.format.cfFormat == req.cfFormat && entry.format.dwAspect == req.dwAspect {
+                if entry.format.cfFormat == req.cfFormat
+                    && entry.format.dwAspect == req.dwAspect
+                    && (entry.format.tymed & req.tymed) != 0
+                    && entry.medium.tymed == TYMED_HGLOBAL.0 as u32
+                {
                     return S_OK;
                 }
             }
@@ -328,24 +323,24 @@ impl IDataObject_Impl for RichDataObject {
         // Shell helper 总是 fRelease=TRUE：把 medium 所有权转给我们，由 StoredEntry::drop 释放。
         // fRelease=FALSE 极少见，简单起见拒绝（Shell helper 不会走这条）。
         if !frelease.as_bool() {
-            return Err(WinError::new(E_NOTIMPL, HSTRING::new()));
+            return Err(WinError::new(E_NOTIMPL, ""));
         }
         let format = unsafe {
             match pformatetc.as_ref() {
                 Some(f) => *f,
-                None => return Err(WinError::new(E_NOTIMPL, HSTRING::new())),
+                None => return Err(WinError::new(E_NOTIMPL, "")),
             }
         };
         let medium = unsafe {
             match pmedium.as_ref() {
                 Some(m) => std::ptr::read(m),
-                None => return Err(WinError::new(E_NOTIMPL, HSTRING::new())),
+                None => return Err(WinError::new(E_NOTIMPL, "")),
             }
         };
         let mut extras = self
             .extras
             .lock()
-            .map_err(|_| WinError::new(E_NOTIMPL, HSTRING::new()))?;
+            .map_err(|_| WinError::new(E_NOTIMPL, ""))?;
         // 同格式覆盖：先删旧的（Drop 会 ReleaseStgMedium）。
         extras.retain(|e| {
             !(e.format.cfFormat == format.cfFormat && e.format.dwAspect == format.dwAspect)
@@ -354,26 +349,61 @@ impl IDataObject_Impl for RichDataObject {
         Ok(())
     }
 
-    fn EnumFormatEtc(&self, _dwdirection: u32) -> windows::core::Result<IEnumFORMATETC> {
-        // 不实现枚举：多数接收方先 QueryGetData 探测，不依赖 enumerator。
-        Err(WinError::new(E_NOTIMPL, HSTRING::new()))
+    fn EnumFormatEtc(&self, dwdirection: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if dwdirection != DATADIR_GET.0 as u32 {
+            return Err(WinError::new(E_NOTIMPL, ""));
+        }
+
+        let mut formats: Vec<FORMATETC> = [
+            Some(CF_UNICODETEXT.0),
+            self.html_bytes.as_ref().map(|_| cf_html()),
+            self.rtf_bytes.as_ref().map(|_| cf_rtf()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|format| *format != 0)
+        .map(|cf_format| FORMATETC {
+            cfFormat: cf_format,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        })
+        .collect();
+
+        let extras = self
+            .extras
+            .lock()
+            .map_err(|_| WinError::new(E_NOTIMPL, ""))?;
+        formats.extend(
+            extras
+                .iter()
+                .filter(|entry| entry.medium.tymed == TYMED_HGLOBAL.0 as u32)
+                .map(|entry| FORMATETC {
+                    ptd: std::ptr::null_mut(),
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    ..entry.format
+                }),
+        );
+
+        unsafe { SHCreateStdEnumFmtEtc(&formats) }
     }
 
     fn DAdvise(
         &self,
         _pformatetc: *const FORMATETC,
         _advf: u32,
-        _padvsink: Option<&IAdviseSink>,
+        _padvsink: Ref<'_, IAdviseSink>,
     ) -> windows::core::Result<u32> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, ""))
     }
 
     fn DUnadvise(&self, _dwconnection: u32) -> windows::core::Result<()> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, ""))
     }
 
     fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, ""))
     }
 }
 
@@ -381,7 +411,7 @@ impl IDataObject_Impl for RichDataObject {
 struct DropSource;
 
 #[allow(non_snake_case)]
-impl IDropSource_Impl for DropSource {
+impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
         if fescapepressed.as_bool() {
             DRAGDROP_S_CANCEL
@@ -394,6 +424,18 @@ impl IDropSource_Impl for DropSource {
 
     fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
         DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// 读主鼠标键的当前状态，包含左右键交换的 Windows 设置。
+pub(crate) fn drag_button_is_down() -> bool {
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        GetAsyncKeyState(i32::from(button.0)) < 0
     }
 }
 
@@ -418,6 +460,8 @@ pub fn start_drag_text(
 
     let mut out = DROPEFFECT::default();
     let hr = unsafe { DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut out) };
+    hr.ok()
+        .map_err(|err| AppError::Clipboard(format!("drag-out failed: {err}")))?;
 
     if hr == DRAGDROP_S_DROP {
         log::debug!("drag-out text finished: Dropped");
@@ -439,10 +483,9 @@ pub fn start_drag_files(
 
     super::windows_ghost::install_for_window(window);
 
-    let image = match preview_png {
-        Some(bytes) => Image::Raw(bytes),
-        None => Image::File(paths[0].clone()),
-    };
+    // Never use the dragged file itself as a preview. It may be large or not an image.
+    let image =
+        Image::Raw(preview_png.unwrap_or_else(|| include_bytes!("../../icons/64x64.png").to_vec()));
 
     drag::start_drag(
         window,
@@ -456,4 +499,58 @@ pub fn start_drag_files(
     .map_err(|err| AppError::Clipboard(format!("drag-out failed: {err}")))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::TYMED_ISTREAM;
+
+    #[test]
+    fn rich_drag_data_is_enumerable_and_accepts_multiple_requested_media() {
+        let data: IDataObject =
+            RichDataObject::new("拖放文本", Some("<b>拖放</b>"), Some(r"{\rtf1 sample}")).into();
+        let unicode: Vec<u8> = "拖放文本"
+            .encode_utf16()
+            .chain(once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let html = build_cf_html_payload("<b>拖放</b>");
+        unsafe {
+            let formats = data.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
+            let mut actual = [FORMATETC::default(); 3];
+            let mut count = 0;
+            assert_eq!(formats.Next(&mut actual, Some(&mut count)), S_OK);
+            assert_eq!(count, 3);
+            assert_eq!(
+                actual.map(|entry| entry.cfFormat),
+                [CF_UNICODETEXT.0, cf_html(), cf_rtf()]
+            );
+        }
+        for (format, payload) in [
+            (CF_UNICODETEXT.0, unicode.as_slice()),
+            (cf_html(), html.as_slice()),
+            (cf_rtf(), br"{\rtf1 sample}"),
+        ] {
+            let requested = FORMATETC {
+                cfFormat: format,
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: (TYMED_HGLOBAL.0 | TYMED_ISTREAM.0) as u32,
+                ..Default::default()
+            };
+            // The receiver can request and release each payload independently.
+            unsafe {
+                assert_eq!(data.QueryGetData(&requested), S_OK);
+                let mut medium = data.GetData(&requested).unwrap();
+                let handle = medium.u.hGlobal;
+                let ptr = GlobalLock(handle) as *const u8;
+                assert!(!ptr.is_null());
+                assert!(GlobalSize(handle) >= payload.len());
+                assert_eq!(std::slice::from_raw_parts(ptr, payload.len()), payload);
+                let _ = GlobalUnlock(handle);
+                ReleaseStgMedium(&mut medium);
+            }
+        }
+    }
 }

@@ -1,15 +1,15 @@
 {
   "about": {
     "checkUpdates": "Check for updates",
-    "sponsor": "Sponsor",
-    "sponsorHint": "If EcoPaste helps your workflow, you can support the project.",
-    "sponsorQrAlt": "Sponsor QR code"
+    "diagnosticsCopied": "Diagnostic information copied",
+    "diagnosticsCopyFailed": "Could not copy diagnostic information",
+    "diagnosticsText": "App: {{name}} {{appVersion}}\nOS: {{system}} {{systemVersion}}\nApp architecture: {{architecture}}"
   },
   "backup": {
     "export": {
       "confirmPassword": "Confirm password",
       "confirmRequired": "Enter the backup password again",
-      "encryptedHint": "The backup will be encrypted with this password. EcoPaste will not save it, and forgotten passwords cannot be recovered.",
+      "encryptedHint": "The backup will be encrypted with this password. EcoPasteSuper will not save it, and forgotten passwords cannot be recovered.",
       "modeEncrypted": "Encrypted backup (Recommended)",
       "modePlain": "Plain backup",
       "ok": "Choose Save Location",
@@ -23,24 +23,26 @@
       "plainConfirmRequired": "Confirm the plain backup risk",
       "plainWarning": "Anyone with the file can read the backup contents directly.",
       "plainWarningTitle": "Plain backups are not password protected",
-      "title": "Export EcoPaste Backup"
+      "title": "Export EcoPasteSuper Backup"
     },
-    "fileFilter": "EcoPaste Backup",
+    "fileFilter": "EcoPasteSuper Backup",
     "import": {
-      "fileFallback": "EcoPaste backup file",
+      "fileFallback": "EcoPasteSuper backup file",
       "ok": "Import",
       "overwriteConfirm": "I have read the warning and confirm overwriting current data",
       "overwriteConfirmRequired": "Confirm the overwrite import risk",
       "overwriteOkConfirm": "Read the warning and check",
       "overwriteOkCountdown": "Read and check ({{seconds}}s)",
-      "overwriteWarning": "Overwrite import replaces the selected current data immediately. Merge import is safer for everyday recovery; use overwrite only when the backup should become the source of truth.",
+      "overwriteWarning": "Overwrite import replaces this device's clipboard history and preferences. Continue only if you want to restore this backup in full.",
       "password": "Backup password",
       "passwordRequired": "Enter the backup password",
-      "pickTitle": "Choose EcoPaste Backup",
+      "pickTitle": "Choose EcoPasteSuper Backup",
+      "restoreSettings": "Also restore preferences",
+      "restoreSettingsHint": "Applies the backup's preferences, including language, shortcuts, app filters, and history retention.",
       "strategy": "Import mode",
       "strategyMerge": "Merge Import",
       "strategyOverwrite": "Overwrite Import",
-      "title": "Import EcoPaste Backup",
+      "title": "Import EcoPasteSuper Backup",
       "typeEncrypted": "Encrypted backup, password required",
       "typePlain": "Unencrypted backup"
     },
@@ -48,6 +50,318 @@
       "encrypted": "Encrypted backup recognized. Import requires the backup password.",
       "plain": "Plain backup recognized."
     }
+  },
+  "baiduOcr": {
+    "apiKey": "API Key",
+    "apiKeyPlaceholder": "From the Baidu AI Cloud console",
+    "cleared": "Baidu OCR disconnected",
+    "configured": "Configured (leave blank to keep)",
+    "disconnect": "Disconnect and clear",
+    "privacyHint": "Recognition happens in the cloud: newly captured images are uploaded to Baidu servers before text is returned. Free quota is 1,000 requests/month (standard version, personal account); pay-as-you-go afterwards.",
+    "quotaHint": "Images larger than 3MB are skipped and do not consume quota.",
+    "saved": "Baidu OCR configuration saved",
+    "secretKey": "Secret Key",
+    "secretKeyPlaceholder": "Created together with the API key",
+    "test": "Test connection",
+    "testOk": "Connected — credentials valid",
+    "title": "Baidu OCR service"
+  },
+  "cloudOcr": {
+    "configure": "Configure Cloud OCR",
+    "disconnectConfirm": "Disconnect this service and clear its credentials?",
+    "enable": "Enable Cloud OCR",
+    "enabled": "Cloud OCR enabled",
+    "loadFailed": "Could not load the saved credential status"
+  },
+  "cloudSync": {
+    "accessKeyId": "Access Key ID",
+    "activate": "Use this service",
+    "archives": "File archives uploaded {{uploaded}} · downloaded {{downloaded}}",
+    "auto": "Scheduled sync",
+    "close": "Close",
+    "current": "In use",
+    "editTitle": "Set up {{provider}}",
+    "everyHours": "Every {{hours}} hours",
+    "favorites": "Favorites Only",
+    "favoritesHint": "Sync only favorites within the selected range.",
+    "fileContents": "Sync File Contents",
+    "fileContentsOff": "Sync file names and paths.",
+    "fileContentsOn": "Download encrypted originals to the receiving device. Each record can contain up to 64 MiB.",
+    "loadFailed": "Couldn't load cloud sync settings",
+    "loginPassword": "Login password",
+    "metrics": {
+      "deletions": "Deletions applied",
+      "received": "Records received",
+      "receivedImages": "Images received",
+      "uploaded": "Records uploaded"
+    },
+    "noConnection": "Enter the server address and credentials",
+    "password": "Encryption password",
+    "passwordMin": "The encryption password must be at least 8 characters",
+    "ranges": {
+      "all": "All History",
+      "categories": "By Category",
+      "files": "Files Only"
+    },
+    "retry": "Retry",
+    "root": "Root",
+    "running": "Syncing",
+    "saved": "Saved",
+    "scopeHint": "Applies to uploads and downloads on {{provider}}",
+    "storageHint": "This password protects sync data and backups. Use the same storage path and password on every device you want to sync.",
+    "succeeded": "Last Sync Succeeded",
+    "summary": "Sync includes {{scope}}",
+    "summaryFavorites": "Sync includes favorites in {{scope}}",
+    "syncDirectory": "Storage path",
+    "targets": "Cloud services",
+    "targetsHint": "Sync uses one cloud service at a time",
+    "unavailable": "{{count}} file records are missing originals. Copy older files again on the device that has them.",
+    "unconfigured": "Setup Required"
+  },
+  "cloudTasks": {
+    "applyPreferences": "Apply from cloud",
+    "applySelected": "Apply selected preferences",
+    "backupSchedule": "Scheduled backup",
+    "confirmUpload": "Replace the preferences saved on {{target}} with this device’s preferences?",
+    "createSnapshot": "Create snapshot",
+    "cronExpression": "Cron expression",
+    "cronHint": "Runs in local time. For example, 0 2 * * * runs at 2 AM.",
+    "dailyTime": "Daily run time",
+    "editSchedule": "Set schedules",
+    "hours": "Hours",
+    "intervalUnit": "Interval unit",
+    "intervalValue": "Run interval",
+    "lastBackupFailed": "Last backup failed · {{time}}",
+    "lastBackupOk": "Last backup succeeded · {{time}}",
+    "manageSnapshots": "Manage snapshots",
+    "minutes": "Minutes",
+    "mode": {
+      "categories": "By category",
+      "favorites": "Favorites only",
+      "full": "Full",
+      "lite": "Lightweight"
+    },
+    "modeHint": {
+      "categories": "Back up selected categories with an optional favorites filter.",
+      "favorites": "Back up favorites and their images.",
+      "full": "Back up all history, images and application settings.",
+      "lite": "Back up text-based entries, including rich text and links."
+    },
+    "nextBackup": "Next backup {{time}}",
+    "nextSync": "Next sync {{time}}",
+    "preferenceSections": {
+      "appearance": "Appearance",
+      "capture": "Capture",
+      "shortcuts": "Shortcuts"
+    },
+    "preferences": "Preferences",
+    "preferencesApplied": "Selected preferences applied",
+    "preferencesHint": "Save appearance, capture and shortcuts as encrypted preferences that you can apply on another device.",
+    "preferencesUploaded": "Preferences encrypted and uploaded",
+    "schedule": {
+      "cron": "Cron expression",
+      "daily": "Daily",
+      "interval": "Fixed interval",
+      "manual": "Manual only"
+    },
+    "schedules": "Schedules",
+    "scheduleTitle": "{{target}} schedule",
+    "selectPreferences": "Choose preferences to apply",
+    "snapshotListHint": "Snapshots let you restore history. They appear here after a manual or scheduled backup completes.",
+    "snapshotMode": "Snapshot mode",
+    "syncSchedule": "Scheduled sync",
+    "title": "Backups and preferences",
+    "uploadPreferences": "Upload preferences"
+  },
+  "deviceTransfer": {
+    "addPeer": "Add Device",
+    "address": "Receiving Address",
+    "addressCopied": "Receiving address copied",
+    "autoCopy": "Copy After Receiving",
+    "autoCopyHint": "Received items are saved in history. Enable this to also update the system clipboard.",
+    "autoTarget": "Automatic Destination",
+    "basicSettings": "Basic Settings",
+    "choosePeer": "Choose a device",
+    "clipboardFailed": "The item was saved in the recipient’s history, but its clipboard could not be updated.",
+    "copyAddress": "Copy Address",
+    "copyPairing": "Copy pairing details",
+    "copyToken": "Copy Token",
+    "delivered": "Delivered",
+    "edit": "Edit",
+    "editPeer": "Edit Device",
+    "emptyPeers": "No paired devices yet",
+    "failed": "Send Failed",
+    "failedSends": "Recent automatic send failures",
+    "keepToken": "Leave blank to keep the saved token",
+    "lanIp": "LAN IP Address",
+    "lastReceivedFiles": "Last received files {{time}}",
+    "limits": "64 MiB per transfer. Files are saved in Downloads / EcoPasteSuper on the receiver.",
+    "loadFailed": "Could not load device transfer settings",
+    "manualHint": "To send manually, right-click a history item and choose Send to Device.",
+    "modes": {
+      "categories": {
+        "description": "Push newly copied content in selected categories.",
+        "title": "By Category"
+      },
+      "favorites": {
+        "description": "Push when you add a local item to favorites.",
+        "title": "Favorites"
+      },
+      "files": {
+        "description": "Automatically send newly copied file and folder originals.",
+        "title": "Files Only"
+      },
+      "manual": {
+        "description": "Send only the items you select.",
+        "title": "Manual Only"
+      }
+    },
+    "name": "Device Name",
+    "noPeers": "Copy the pairing details on the receiving device, then add it here.",
+    "openReceivedFiles": "Open received files folder",
+    "pairing": "Pairing details",
+    "pairingCopied": "Pairing details copied",
+    "pastePairing": "Paste the details copied from the receiving device",
+    "peers": "Destination Devices",
+    "port": "Listening Port",
+    "pushRules": "Automatic Sending",
+    "receive": "Receive Data",
+    "receivedFiles": "Received files",
+    "receivedFilesHint": "Files are saved in the EcoPasteSuper folder in Downloads.",
+    "receiveHint": "Send clipboard items and files over your local network.",
+    "receiverStartHint": "Turn on the receiver to copy pairing details to the sending device.",
+    "receiving": "Receiving",
+    "remove": "Remove",
+    "removeConfirm": "Remove {{name}}?",
+    "retry": "Retry",
+    "retrySend": "Resend",
+    "ruleSaved": "Push rule saved",
+    "saveRule": "Save Push Rule",
+    "send": "Send",
+    "sendTab": "Send Data",
+    "sendTo": "Send to Device",
+    "service": "Receiver",
+    "test": "Test Connection",
+    "tested": "Connection Tested",
+    "token": "Access Token",
+    "tokenCopied": "Access token copied",
+    "transferSettings": "Data Transfer"
+  },
+  "maintenance": {
+    "appIcons": "App icons",
+    "cacheCleaned": "Cleaned {{count}} cache files, freed {{size}}",
+    "cleanCache": "Clean orphan resources",
+    "database": "Database",
+    "fileIcons": "File icons",
+    "hint": "Orphan cleanup validates database references; VACUUM duration depends on database size.",
+    "loadFailed": "Could not load storage usage.",
+    "originImages": "Original images",
+    "other": "Other resources",
+    "thumbnails": "Thumbnails",
+    "title": "Storage & Cleanup",
+    "total": "Total on-disk usage",
+    "vacuum": "Vacuum database",
+    "vacuumed": "Database vacuumed"
+  },
+  "recycle": {
+    "close": "Close",
+    "columns": {
+      "actions": "Actions",
+      "deletedAt": "Deleted at",
+      "size": "Size",
+      "summary": "Content"
+    },
+    "empty": "Recycle bin is empty",
+    "noSummary": "(no summary)",
+    "purge": "Permanently delete",
+    "purgeAll": "Empty recycle bin",
+    "purgeAllConfirm": "This permanently removes all recycled items. Continue?",
+    "purgeConfirm": "This permanently removes the item. Continue?",
+    "purged": "Permanently removed {{count}} items",
+    "restore": "Restore",
+    "restored": "Restored to history",
+    "restoreMissed": "Item no longer available; it may have been restored or pruned",
+    "title": "Recycle Bin",
+    "totalItems": "{{count}} items"
+  },
+  "s3": {
+    "accessKey": "Access key ID",
+    "auto6h": "Every 6 hours",
+    "auto12h": "Every 12 hours",
+    "auto24h": "Daily",
+    "autoBackup": "Automatic backup",
+    "autoBackupHint": "Uploads a complete encrypted snapshot at a fixed interval, for a full restore.",
+    "autoOff": "Off",
+    "backupDone": "Cloud backup uploaded",
+    "backupNow": "Back up now",
+    "bucket": "Bucket",
+    "configured": "Saved. Leave empty to keep it",
+    "connected": "Connected",
+    "deleteConfirm": "This permanently deletes the cloud backup {{fileName}}. It cannot be restored from the cloud afterwards.",
+    "deleteTitle": "Delete cloud backup",
+    "device": "Device",
+    "disconnect": "Disconnect",
+    "disconnectConfirm": "Disconnecting clears the connection details and keys stored on this device. Backups already in the cloud are not deleted. Disconnect?",
+    "disconnectDone": "Cloud connection removed",
+    "e2eHint": "Uploads are always end-to-end encrypted",
+    "editConnection": "Edit connection",
+    "empty": "No cloud backups yet",
+    "endpoint": "Endpoint",
+    "invalidUrl": "Enter a valid address starting with http:// or https://",
+    "lastBackup": "Last backup {{time}}",
+    "lastBackupFailed": "Last backup failed",
+    "lastSync": "Last sync {{time}}",
+    "lastSyncFailed": "Last sync failed",
+    "neverBackedUp": "Not backed up yet",
+    "neverSynced": "Not synced yet",
+    "password": "Backup password",
+    "passwordHelp": "At least 8 characters. Encrypts your backups; it can't be recovered if forgotten.",
+    "passwordMin": "The backup password needs at least 8 characters",
+    "passwordPlaceholder": "At least 8 characters",
+    "prefix": "Path prefix",
+    "prefixHint": "Optional. A path placed before each object key, to keep different uses or teams apart.",
+    "providerS3": "S3-compatible storage",
+    "providerWebdav": "WebDAV",
+    "refresh": "Refresh",
+    "region": "Region",
+    "regionHint": "Leave empty to detect it automatically",
+    "restore": "Restore",
+    "restoreDone": "Restore completed",
+    "restoreMerge": "Merge",
+    "restoreMergeHint": "Merges the records in the backup into the current history. Existing records are kept.",
+    "restoreOverwrite": "Overwrite",
+    "restoreOverwriteHint": "Replaces this device's clipboard history and preferences with the backup.",
+    "restoreTitle": "Restore cloud backup",
+    "restoring_merge": "Merging…",
+    "restoring_overwrite": "Overwriting…",
+    "retention": "Snapshots to keep",
+    "retentionHint": "The oldest cloud snapshots are deleted beyond this count. 0 means unlimited.",
+    "saved": "Cloud backup settings saved",
+    "secretKey": "Secret key",
+    "size": "Size",
+    "snapshots": "Cloud snapshots",
+    "stage": {
+      "download": "Downloading…",
+      "export": "Exporting…",
+      "import": "Importing…",
+      "retention": "Removing old snapshots…",
+      "upload": "Uploading…"
+    },
+    "sync1h": "Every hour",
+    "sync6h": "Every 6 hours",
+    "sync12h": "Every 12 hours",
+    "sync24h": "Daily",
+    "syncInterval": "Incremental sync",
+    "syncIntervalHint": "Syncs clipboard changes between devices signed in to the same cloud storage.",
+    "syncNow": "Sync now",
+    "syncOff": "Manual only",
+    "test": "Test connection",
+    "testOk": "Connected ({{ms}} ms)",
+    "time": "Backed up at",
+    "title": "Cloud backup & sync",
+    "webdavPassword": "App password",
+    "webdavUrl": "Server URL",
+    "webdavUsername": "Username"
   },
   "schema": {
     "captureKinds": {
@@ -57,6 +371,8 @@
       "rtf": "RTF Content",
       "text": "Plain Text"
     },
+    "invalidInteger": "Enter a whole number within the allowed range.",
+    "invalidSize": "Enter a non-negative whole number of MB. Use 0 for no limit.",
     "numberSuffixes": {
       "files": "files",
       "gb": "GB",
@@ -84,17 +400,23 @@
         "title": "Appearance & Language"
       },
       "backup": {
-        "description": "Export or import EcoPaste backup packages.",
+        "description": "Export or import EcoPasteSuper backup packages.",
         "title": "Backup & Migration"
       },
       "capture": {
         "title": "Content Types"
+      },
+      "cloudSync": {
+        "title": "Cloud Sync"
       },
       "control": {
         "title": "System Entry"
       },
       "copy": {
         "title": "Copy Feedback"
+      },
+      "deviceTransfer": {
+        "title": "Device Transfer"
       },
       "diagnostics": {
         "title": "Diagnostics"
@@ -143,16 +465,17 @@
       "about": {
         "checkUpdates": {
           "controlLabel": "Check",
-          "description": "Check whether a new EcoPaste version is available.",
+          "description": "Check whether a new EcoPasteSuper version is available.",
           "title": "Check for Updates"
         },
-        "github": {
+        "copyDiagnostics": {
+          "controlLabel": "Copy diagnostic information",
+          "description": "Copy the app version, operating system version, and app architecture for an issue report.",
+          "title": "Diagnostic information"
+        },
+        "repository": {
           "controlLabel": "Open",
           "title": "GitHub"
-        },
-        "sponsor": {
-          "description": "If EcoPaste helps your workflow, you can support the project.",
-          "title": "Sponsor"
         }
       },
       "actions": {
@@ -180,6 +503,14 @@
           "description": "When off, pinned records hide delete actions and ignore delete shortcuts.",
           "title": "Allow Pinned Deletes"
         },
+        "imageSaveDirectory": {
+          "controlLabel": "Choose Folder",
+          "defaultValue": "System Downloads",
+          "description": "Choose where the Save Image dialog opens. You can change the destination when saving.",
+          "pickFailed": "Could not open the folder picker.",
+          "resetLabel": "Use Default",
+          "title": "Image Save Folder"
+        },
         "visible": {
           "controlLabel": "Manage",
           "description": "Choose which action buttons appear when hovering over a record.",
@@ -187,6 +518,10 @@
         }
       },
       "appearance": {
+        "codeHighlight": {
+          "description": "Render code records with syntax highlighting.",
+          "title": "Code Syntax Highlighting"
+        },
         "fileMaxCount": {
           "description": "Limit how many files are shown in each file record card.",
           "title": "Maximum Files Shown"
@@ -196,12 +531,26 @@
           "title": "Maximum Image Height"
         },
         "language": {
-          "description": "Switch the EcoPaste interface language.",
+          "description": "Switch the EcoPasteSuper interface language.",
           "options": {
             "en-US": "English",
             "zh-CN": "简体中文"
           },
           "title": "Language"
+        },
+        "layout": {
+          "description": "Choose where the clipboard group bar appears. By default, it sits below search.",
+          "options": {
+            "bottom": "Bottom",
+            "classic": "Default",
+            "right": "Right",
+            "sideNav": "Left"
+          },
+          "title": "Group bar position"
+        },
+        "reduceMotion": {
+          "description": "Reduce transitions, scrolling animations, and previews in motion. When off, follow the system motion preference.",
+          "title": "Reduce motion"
         },
         "showOriginalPreview": {
           "description": "Records with notes show the note by default, then temporarily reveal original content when hovering over the card.",
@@ -222,6 +571,11 @@
         }
       },
       "backup": {
+        "cloudSnapshots": {
+          "controlLabel": "Manage Snapshots",
+          "description": "Manage encrypted snapshots, scheduled backups, and restores.",
+          "title": "Cloud Snapshots"
+        },
         "exportHistory": {
           "controlLabel": "Export",
           "description": "Export a .ecopastebak backup, encrypted with a password by default.",
@@ -231,28 +585,52 @@
           "controlLabel": "Import",
           "description": "Import a .ecopastebak backup, with merge or overwrite recovery.",
           "title": "Import Backup"
+        },
+        "s3Cloud": {
+          "controlLabel": "Configure",
+          "description": "Configure the connection, storage path, and encryption password for S3 or WebDAV.",
+          "title": "Cloud services"
         }
       },
       "capture": {
+        "excludedFileExtensions": {
+          "description": "When a file is excluded, keep the other files from the same copy. Keep folders and skip alternate text and thumbnail representations.",
+          "placeholder": "One extension per line, such as .pdf or tar.gz",
+          "title": "Excluded file extensions"
+        },
         "files": {
-          "description": "When off, copied files and folders are not saved to history.",
+          "description": "Capture files and folders. If an app copies an image as both a file and a bitmap, the first enabled format in the capture order wins.",
           "title": "Files and Folders"
         },
         "html": {
-          "description": "When off, rich text with HTML format is not saved to history.",
+          "description": "Capture the HTML version of rich text. Other available formats, such as plain text, follow the capture order.",
           "title": "HTML Content"
         },
         "image": {
           "description": "When off, clipboard images are not saved to history.",
           "title": "Image"
         },
+        "maxFileMb": {
+          "description": "Limit each file by size and skip files whose size is unavailable. Folders are exempt. Set to 0 for no limit.",
+          "title": "Maximum size per file"
+        },
         "maxImageMb": {
-          "description": "Images larger than this are not saved to history. Set to 0 for no limit.",
+          "description": "Measure the captured PNG data. Skip images above this size. Decimals are supported. Use 0 for no limit.",
           "title": "Maximum Image Capture Size"
         },
         "maxTextMb": {
           "description": "Text, HTML, or RTF larger than this is not saved to history. Set to 0 for no limit.",
           "title": "Maximum Text Capture Size"
+        },
+        "ocr": {
+          "description": "Recognize text in newly captured images offline for search.",
+          "options": {
+            "baidu": "Baidu",
+            "off": "Off",
+            "system": "On-device",
+            "zhipu": "Zhipu"
+          },
+          "title": "Image text recognition (OCR)"
         },
         "order": {
           "controlLabel": "Manage",
@@ -263,33 +641,54 @@
           "description": "When off, rich text with RTF format is not saved to history.",
           "title": "RTF Content"
         },
+        "statsCollect": {
+          "description": "Count captures, new and duplicate items, in-app copies and pastes locally by day. See Data → Usage statistics. Turning this off preserves existing totals.",
+          "title": "Usage Statistics Collection"
+        },
         "text": {
           "description": "When off, copied plain text is not saved to history.",
           "title": "Plain Text"
         }
       },
+      "cloudSync": {
+        "scope": {
+          "description": "Filter by category, favorites, or files and configure file contents.",
+          "title": "Sync Range"
+        },
+        "tasks": {
+          "description": "Manage snapshots, schedules and cloud preferences for the active target.",
+          "title": "Backups and Preferences"
+        }
+      },
       "control": {
         "autoStart": {
-          "description": "Start EcoPaste automatically after logging in.",
+          "description": "Start EcoPasteSuper automatically after logging in.",
           "macos": {
-            "description": "Start EcoPaste automatically after login.",
+            "description": "Start EcoPasteSuper automatically after login.",
             "title": "Launch at Login"
           },
           "title": "Launch at Login",
           "windows": {
-            "description": "Start EcoPaste automatically after login.",
+            "description": "Start EcoPasteSuper automatically after login.",
             "title": "Launch at Startup"
           }
         },
+        "demoMask": {
+          "controlLabel": "Toggle",
+          "description": "Mask list and preview content for screen sharing and demos; also toggleable from the tray menu.",
+          "disabledToast": "Demo mask disabled",
+          "enabledToast": "Demo mask enabled",
+          "title": "Demo Mask"
+        },
         "dockIcon": {
-          "description": "Show the EcoPaste icon in the system desktop bar.",
+          "description": "Show the EcoPasteSuper icon in the system desktop bar.",
           "macos": {
-            "description": "Show the EcoPaste icon in the Dock.",
+            "description": "Show the EcoPasteSuper icon in the Dock.",
             "title": "Dock Icon"
           },
           "title": "Desktop Bar Icon",
           "windows": {
-            "description": "Show the EcoPaste icon in the taskbar.",
+            "description": "Show a Windows taskbar button while the clipboard window is visible. The system tray icon has its own setting.",
             "title": "Taskbar Icon"
           }
         },
@@ -299,21 +698,21 @@
           "title": "Reopen Onboarding"
         },
         "trayIcon": {
-          "description": "Show the EcoPaste icon in the system status area.",
+          "description": "Show the EcoPasteSuper icon in the system status area.",
           "macos": {
-            "description": "Show the EcoPaste icon in the menu bar.",
+            "description": "Show the EcoPasteSuper icon in the menu bar.",
             "title": "Menu Bar Icon"
           },
           "title": "Status Area Icon",
           "windows": {
-            "description": "Show the EcoPaste icon in the system tray.",
+            "description": "Show the EcoPasteSuper icon in the system tray.",
             "title": "System Tray Icon"
           }
         }
       },
       "copy": {
         "hideWindow": {
-          "description": "After copying a history record, automatically hide the clipboard window.",
+          "description": "Hide the history window after copying. A pinned window stays visible.",
           "title": "Hide Window After Copy"
         },
         "plainDefault": {
@@ -330,7 +729,54 @@
           "title": "Update Record on Reuse"
         }
       },
+      "deviceTransfer": {
+        "peers": {
+          "description": "Add devices or test a connection.",
+          "title": "Destination Devices"
+        },
+        "receive": {
+          "description": "Local network receiver, port, address and access token.",
+          "title": "Receive on This Device"
+        },
+        "rules": {
+          "description": "Manual, favorites, by category and files only.",
+          "title": "Device Transfer Sync Range"
+        }
+      },
       "diagnostics": {
+        "gnomeWayland": {
+          "checking": "Checking GNOME extension status…",
+          "controlLabel": "Manage",
+          "description": "Connect clipboard history, global shortcuts, and automatic paste to a GNOME Wayland session.",
+          "enable": "Enable Extension",
+          "failures": {
+            "refresh": "Could not read the extension status. Try refreshing again.",
+            "setup": "Could not set up the GNOME extension. Refresh the status and try again."
+          },
+          "guidance": {
+            "disabled": "Enable the extension to connect EcoPasteSuper to the current GNOME session.",
+            "error": "Check the extension in the GNOME extension manager, then refresh its status.",
+            "missing": "Install the EcoPasteSuper extension for the current GNOME user.",
+            "needsRelogin": "Log out and back in to GNOME. Return here to refresh the status and enable the extension.",
+            "notApplicable": "This extension applies to GNOME Wayland sessions.",
+            "ready": "You can disable the extension from the GNOME extension manager.",
+            "starting": "Wait for the extension to connect, then refresh its status.",
+            "unsupported": "Use a supported GNOME Wayland session."
+          },
+          "install": "Install Extension",
+          "refresh": "Refresh Status",
+          "states": {
+            "disabled": "Extension is disabled",
+            "error": "Extension connection failed",
+            "missing": "Extension is not installed",
+            "needsRelogin": "Sign in to GNOME again",
+            "notApplicable": "Extension not needed for this session",
+            "ready": "Extension is ready",
+            "starting": "Connecting to the extension",
+            "unsupported": "Desktop environment is unsupported"
+          },
+          "title": "GNOME Wayland Integration"
+        },
         "resetPreferences": {
           "confirmContent": "This restores every preference to its default value, but keeps clipboard history records.",
           "confirmTitle": "Reset all preferences?",
@@ -384,6 +830,10 @@
         }
       },
       "history": {
+        "cleanupConfirm": {
+          "content": "The new limit removes {{count}} regular records right away. Favorites and pinned records are kept. This cleanup is permanent and cannot be undone from the recycle bin.",
+          "title": "History will be cleaned up now"
+        },
         "cleanupIntervalHours": {
           "description": "Check and clean history every specified number of hours. 0 disables periodic cleanup; startup cleanup still runs once.",
           "title": "Auto Cleanup Interval"
@@ -393,7 +843,7 @@
           "title": "Maximum Items"
         },
         "retention": {
-          "description": "Regular records older than this many days are cleaned automatically; favorites and pinned items are always kept. 0 disables time-based cleanup.",
+          "description": "Regular records older than this period are cleaned automatically. Favorites and pinned items are always kept. 0 disables time-based cleanup.",
           "title": "Retention Period"
         }
       },
@@ -414,6 +864,24 @@
           "controlLabel": "Open",
           "description": "Open the runtime log directory used for troubleshooting.",
           "title": "Log Directory"
+        },
+        "maintenance": {
+          "title": "Storage & Cleanup"
+        },
+        "recycleBin": {
+          "controlLabel": "Manage",
+          "description": "Restore ordinary deletions for up to 7 days. Above 200 MiB the oldest items are removed first. Sensitive items are deleted immediately.",
+          "title": "Recycle Bin"
+        },
+        "storageMaintenance": {
+          "controlLabel": "Maintain",
+          "description": "Storage breakdown, orphan cleanup and database vacuum.",
+          "title": "Storage & Cleanup"
+        },
+        "usageStats": {
+          "controlLabel": "Open",
+          "description": "Capture & reuse trends, source distribution and top content (local only).",
+          "title": "Usage Statistics"
         }
       },
       "organizing": {
@@ -465,7 +933,7 @@
           "title": "Accessibility Permission"
         },
         "adminRestartConfirm": {
-          "content": "EcoPaste needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
+          "content": "EcoPasteSuper needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
           "ok": "Restart",
           "title": "Restart required"
         },
@@ -474,7 +942,7 @@
           "title": "Full Disk Access Permission"
         },
         "runAsAdministrator": {
-          "description": "Used to restart EcoPaste with administrator privileges and keep future launches elevated when needed.",
+          "description": "Used to restart EcoPasteSuper with administrator privileges and keep future launches elevated when needed.",
           "title": "Run as Administrator"
         }
       },
@@ -495,6 +963,12 @@
         "space": {
           "description": "Hold Space to preview the currently selected record.",
           "title": "Space Preview"
+        }
+      },
+      "reuse": {
+        "favoriteManualSort": {
+          "description": "Drag cards in the favorite group to reorder them.",
+          "title": "Manual favorite sorting"
         }
       },
       "search": {
@@ -537,8 +1011,16 @@
           "placeholder": "Alt+X",
           "title": "Open Preferences Window"
         },
+        "pastePlain": {
+          "description": "Paste text or file paths from the system clipboard as plain text and replace the clipboard contents with plain text.",
+          "title": "Global Paste as Plain Text"
+        },
+        "showHints": {
+          "description": "Hold Ctrl / ⌘ to show shortcut hints on history items and toolbar actions. Shortcuts also work with hints off.",
+          "title": "Show Shortcut Hints"
+        },
         "winV": {
-          "description": "Press Win+V to summon EcoPaste instead of the Windows clipboard history panel.",
+          "description": "Press Win+V to summon EcoPasteSuper instead of the Windows clipboard history panel.",
           "title": "Take Over Win+V"
         }
       },
@@ -560,7 +1042,7 @@
       },
       "updates": {
         "autoCheck": {
-          "description": "Periodically check whether a new EcoPaste version is available.",
+          "description": "Periodically check whether a new EcoPasteSuper version is available.",
           "title": "Automatically Check for Updates"
         },
         "beta": {
@@ -568,7 +1050,7 @@
           "title": "Receive Beta Updates"
         },
         "frequency": {
-          "description": "Set how often EcoPaste checks for updates.",
+          "description": "Set how often EcoPasteSuper checks for updates.",
           "options": {
             "daily": "Daily",
             "monthly": "Monthly",
@@ -583,7 +1065,7 @@
       },
       "window": {
         "idleDestroySeconds": {
-          "description": "Release secondary WebViews such as preferences, preview, and context menus after they have been hidden for this long; they rebuild automatically next time.",
+          "description": "Release hidden preferences, previews, and submenus after this interval. The main Windows context menu stays ready with the clipboard.",
           "title": "Secondary Window Idle Release"
         },
         "lightweightMode": {
@@ -634,6 +1116,7 @@
         }
       }
     },
+    "sizeTooLarge": "The size limit cannot exceed {{max}} MB.",
     "tabs": {
       "about": {
         "title": "About"
@@ -653,6 +1136,9 @@
       "shortcuts": {
         "title": "Shortcuts"
       },
+      "sync": {
+        "title": "Sync"
+      },
       "workflow": {
         "title": "Interface"
       }
@@ -662,6 +1148,8 @@
     "empty": "No matching settings",
     "placeholder": "Search settings"
   },
+  "shortcutSystemPaste": "System Paste",
+  "shortcutUnavailable": "This shortcut is inactive. The system or another app may be using it. Choose a different combination.",
   "status": {
     "alwaysOn": "Default",
     "comingSoon": "Coming soon",
@@ -676,10 +1164,139 @@
   },
   "storageLocation": {
     "change": "Change data directory",
+    "changeConfirmContent": "EcoPasteSuper will move the current history, settings, and resource cache to the chosen location. If that location already contains EcoPasteSuper data, it will switch to that data instead of overwriting it.",
+    "changeConfirmTitle": "Change Data Directory",
+    "fallbackDescription": "The original data directory is unavailable, so the default directory is in use for this session. The original data is untouched; restart once it is accessible again: {{path}}",
     "open": "Open data directory",
     "pickTitle": "Choose New Data Directory Location",
     "reset": "Reset to default directory",
-    "resetConfirmContent": "EcoPaste will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
+    "resetConfirmContent": "EcoPasteSuper will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
     "resetConfirmTitle": "Reset Data Directory"
+  },
+  "storageStats": {
+    "all": "All",
+    "chartHint": "Bar heights use square-root scaling; hover for counts and sizes.",
+    "clean": "Confirm",
+    "cleanByTypeTitle": "Clean by type",
+    "cleaned": "Removed {{count}} items",
+    "cleanHint": "Preview the selected types. Favorites and pinned records are protected.",
+    "cleaning": "Cleaning…",
+    "cleanSelected": "Clean Selected ({{count}})",
+    "confirmCount": "To delete: {{count}} items",
+    "confirmExpiryHint": "Confirmation is valid for 5 minutes; re-preview after timeout or record changes.",
+    "confirmProtected": "Skipped by favorite / pin protection: {{count}}",
+    "confirmSize": "Content size: {{size}}",
+    "confirmSizeHint": "Content size does not guarantee disk space reclaimed.",
+    "confirmSummary": "Records matching the current filters ({{count}} types + time range) will be cleaned:",
+    "confirmTitle": "Confirm cleanup",
+    "countColumn": "Count",
+    "custom": "Custom",
+    "customEnd": "End date",
+    "customOrder": "End date must not be earlier than start date",
+    "customRequired": "Select both start and end dates",
+    "customSpan": "Custom range cannot exceed 10 years",
+    "customStart": "Start date",
+    "empty": "No records match the filters",
+    "favorite": "Favorites",
+    "last7Days": "Last 7 days",
+    "last30Days": "Last 30 days",
+    "loadFailed": "Could not load storage statistics",
+    "markdownShort": "MD",
+    "month": "This month",
+    "occupiedSpace": "Content Size",
+    "rangeAll": "All",
+    "recordsCount": "History Records",
+    "refresh": "Refresh storage statistics",
+    "scope": "Record scope",
+    "sizeColumn": "Size",
+    "timeRange": "Time range",
+    "title": "Storage Stats",
+    "today": "Today",
+    "typeColumn": "Type",
+    "typeDistribution": "Content type distribution",
+    "week": "This week"
+  },
+  "syncConfig": {
+    "confirmPassword": "Confirm password",
+    "confirmRequired": "Enter the configuration file password again",
+    "exportAction": "Export configuration",
+    "exported": "Encrypted configuration exported",
+    "exportPasswordPlaceholder": "Set a password of at least {{min}} characters",
+    "exportTitle": "Export {{target}} configuration",
+    "fileFilter": "EcoPasteSuper encrypted sync configuration",
+    "filePickerFailed": "Could not open the file picker",
+    "importAction": "Import configuration",
+    "imported": "Sync configuration imported",
+    "importPasswordPlaceholder": "Enter the password set during export",
+    "importTitle": "Import {{target}} configuration",
+    "menu": "Configuration File",
+    "menuLabel": "{{target}} configuration file",
+    "password": "Configuration file password",
+    "passwordHint": "Set a separate password of at least 12 characters. The other device needs this password. If you forget it, export the configuration again.",
+    "passwordMismatch": "The passwords do not match",
+    "passwordTooShort_one": "Enter a password with at least {{count}} character",
+    "passwordTooShort_other": "Enter a password with at least {{count}} characters",
+    "pickExport": "Save encrypted configuration",
+    "pickImport": "Choose an encrypted configuration",
+    "replaceConnection": "Importing replaces the connection settings, storage path, and encryption password for this service.",
+    "replaceDevice": "Importing replaces the listening port, send targets, and transfer rules. This device keeps its receiver switch and local token.",
+    "restoreCloudSettings": "Also restore this target's sync scope and automatic sync interval."
+  },
+  "syncScope": {
+    "categories": "Select Categories",
+    "needCategory": "Select at least one category",
+    "range": "Record Range",
+    "selected": "{{count}} of {{total}} selected",
+    "title": "Sync Range"
+  },
+  "usageStats": {
+    "categoryStart": "Category recording started on {{date}}; that day may be incomplete",
+    "clear": "Clear statistics",
+    "clearConfirm": "This deletes all usage statistics (clipboard records and the toggle are unaffected).",
+    "cleared": "Statistics cleared",
+    "clearTitle": "Clear usage statistics",
+    "empty": "No statistics in this range",
+    "favoriteItems": "Favorites",
+    "imageItems": "Images",
+    "incomplete": "Statistics may be incomplete: a recording failure occurred",
+    "legend": "Trend legend",
+    "localOnly": "Statistics are stored locally only",
+    "metric": {
+      "capture": "Total captures"
+    },
+    "noCategoryData": "No category data yet: category recording starts with the first capture on this version and is not backfilled",
+    "noPreview": "(no preview)",
+    "noSources": "No capture sources in this range",
+    "noTopUsed": "No frequently used content",
+    "range": {
+      "last7Days": "Last 7 days",
+      "last30Days": "Last 30 days",
+      "thisMonth": "This month",
+      "thisWeek": "This week"
+    },
+    "rangeLabel": "Statistics time range",
+    "refresh": "Refresh",
+    "since": "Collected since {{date}}",
+    "sources": "Source apps",
+    "statsDisabled": "Capture statistics are off; no new records are being added",
+    "title": "Usage Statistics",
+    "topUsed": "Top used",
+    "totalItems": "Current records",
+    "trend": "Daily captures",
+    "trendHint": "Event-based: counted since stats enabled",
+    "unknownSource": "Unknown source"
+  },
+  "zhipuOcr": {
+    "apiKey": "API Key",
+    "apiKeyPlaceholder": "Create one at bigmodel.cn console",
+    "cleared": "Zhipu OCR disconnected",
+    "configured": "Configured (leave blank to keep)",
+    "disconnect": "Disconnect and clear",
+    "privacyHint": "Recognition runs in the cloud: newly captured images are uploaded to Zhipu servers. Uses the free GLM-4V-Flash model (rate-limited tier); billing policy subject to the platform.",
+    "quotaHint": "Requires a standalone standard API Key from the open platform (not shared with Coding Plan quota).",
+    "saved": "Zhipu OCR config saved",
+    "test": "Test connection",
+    "testOk": "Connection OK",
+    "title": "Zhipu OCR service"
   }
 }

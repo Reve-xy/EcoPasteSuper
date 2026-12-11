@@ -1,20 +1,19 @@
-# Contributing to EcoPaste
+# Contributing to EcoPasteSuper
 
 English | [简体中文](./CONTRIBUTING.zh-CN.md)
 
-Thank you for helping improve EcoPaste. This guide covers the project scope,
+Thank you for helping improve EcoPasteSuper. This guide covers the project scope,
 development setup, architecture boundaries, quality checks, and contribution
 expectations for code and documentation changes.
 
 ## Project Status
 
-EcoPaste has entered its stable release line. Future changes should evolve the
-current app directly and include migrations or upgrade handling for released
-user data when storage, settings, or database contracts change.
+Changes to storage, settings, or database contracts must include migrations or
+upgrade handling when they affect released user data.
 
 ## Platform Scope
 
-EcoPaste supports macOS and Windows only.
+EcoPasteSuper supports macOS and Windows only.
 
 Linux is not supported, and new code, dependencies, builds, and documentation
 should stay focused on macOS and Windows.
@@ -32,7 +31,7 @@ Use single-line Conventional Commits for commit messages, such as `feat:`,
 
 ## Architecture
 
-EcoPaste uses a Rust-first Tauri architecture:
+EcoPasteSuper uses a Rust-first Tauri architecture.
 
 - `src-tauri/src/clipboard/` owns clipboard capture, content detection,
   writeback, source apps, resource storage, and loop suppression.
@@ -63,10 +62,9 @@ and `window://visibility`.
 ### Prerequisites
 
 - macOS or Windows.
-- Node.js 20 or newer.
-- pnpm 10 or newer.
-- Rust toolchain from `rust-toolchain.toml` (`1.96.0`, with `rustfmt` and
-  `clippy`).
+- Node.js 24.15.0 or newer.
+- The pnpm version declared in `package.json` under `packageManager`.
+- The Rust toolchain declared in `rust-toolchain.toml`, including `rustfmt` and `clippy`.
 - Native dependencies required by Tauri v2. See the
   [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your
   operating system.
@@ -98,6 +96,9 @@ Frontend:
 pnpm lint
 pnpm tsc
 ```
+
+The browser tests run with simulated Tauri responses and isolated data. Set
+`ECO_UI_SCREENSHOTS` to a directory under `playwright/` to save screenshots.
 
 Rust:
 

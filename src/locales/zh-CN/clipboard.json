@@ -1,19 +1,68 @@
 {
+  "backToTop": "回到顶部",
+  "batch": {
+    "actions": "批量操作",
+    "delete": "删除",
+    "deleteDone": "已删除",
+    "deleteUndone": "已撤销删除",
+    "exit": "退出多选",
+    "favorite": "收藏",
+    "mergeCopy": "合并复制",
+    "mergeDone": "已合并 {{count}} 条（跳过 {{skipped}} 条），结果已复制",
+    "mergeJsonFailed": "JSON 格式化失败，已复制未格式化的合并结果",
+    "moreActions": "更多",
+    "moveToGroup": "移动分组",
+    "noGroup": "移出分组",
+    "openRecycleBin": "回收站",
+    "queued": "已加入粘贴队列（共 {{count}} 项），Ctrl+Shift+V 逐项粘贴",
+    "queuePaste": "加入粘贴队列",
+    "selectAllFiltered": "全选筛选结果（{{count}}）",
+    "selectAllLoaded": "全选已加载",
+    "selected": "已选 {{count}} 项",
+    "undoDelete": "撤销删除",
+    "undoFailed": "部分记录恢复失败",
+    "undoUnavailable": "记录已恢复或已被清理。",
+    "unfavorite": "取消收藏"
+  },
+  "cleanLink": {
+    "cleaned": "清理后",
+    "copied": "清理后的链接已复制",
+    "copyCleaned": "复制清理后链接",
+    "nothingRemoved": "未发现可移除的跟踪参数。",
+    "original": "原链接",
+    "removed": "已移除参数：{{params}}",
+    "skipped": "该链接包含签名 / 授权参数，为避免失效默认不处理；可检查后手动复制原链接。",
+    "title": "清理链接跟踪参数"
+  },
+  "demoMask": {
+    "maskedContent": "演示遮挡已开启"
+  },
+  "edit": {
+    "saving": "保存中…",
+    "textUnavailable": "无法读取这条记录的文本。",
+    "title": "编辑内容",
+    "viewTitle": "查看全文"
+  },
   "empty": {
     "categories": {
       "files": "文件",
       "image": "图片",
+      "link": "链接",
+      "richText": "富文本",
       "text": "文本"
     },
     "category": "暂无{{category}}记录",
     "favoriteCategory": "暂无收藏的{{category}}记录",
     "favorites": "暂无收藏记录",
+    "filtered": "未找到符合筛选条件的记录",
     "group": "「{{group}}」分组暂无相关记录",
     "groupCategory": "「{{group}}」分组下暂无{{category}}记录",
     "groupFallback": "该分组",
     "groupFavoriteCategory": "「{{group}}」分组下暂无收藏的{{category}}记录",
     "groupFavorites": "「{{group}}」分组下暂无收藏记录",
     "history": "暂无剪贴板历史记录",
+    "loadFailed": "记录加载失败，请重试",
+    "retry": "重试",
     "searchCategory": "未找到与「{{keyword}}」相关的{{category}}记录",
     "searchFavoriteCategory": "收藏中未找到与「{{keyword}}」相关的{{category}}记录",
     "searchFavorites": "未找到「{{keyword}}」相关收藏",
@@ -23,6 +72,35 @@
     "searchGroupFavorites": "「{{group}}」分组下的收藏中未找到与「{{keyword}}」相关的记录",
     "searchHistory": "未找到「{{keyword}}」相关记录"
   },
+  "expiry": {
+    "badge": "{{date}} 到期",
+    "clear": "取消到期",
+    "description": "达到设定时间后，自动清理会永久删除这条剪贴板历史记录。",
+    "future": "请选择晚于当前时间的日期和时间。",
+    "inDay": "一天后",
+    "inHour": "一小时后",
+    "localTime": "本地日期和时间",
+    "protected": "收藏和置顶记录受到保护。解除保护后可以设置到期。",
+    "title": "记录到期设置"
+  },
+  "filters": {
+    "clearAll": "清除筛选",
+    "customDays": "自定义天数",
+    "customDaysChip": "自定义 {{days}} 天",
+    "groupChip": "分组",
+    "reset": "重置筛选",
+    "sourceApp": "来源应用",
+    "sourceAppAll": "全部应用",
+    "time": {
+      "all": "全部",
+      "custom": "自定义",
+      "last7Days": "最近 7 天",
+      "last30Days": "最近 30 天",
+      "today": "今天"
+    },
+    "timeRange": "时间范围",
+    "title": "筛选"
+  },
   "footer": {
     "shortcuts": "快捷键",
     "total": "共 {{count}} 项"
@@ -30,6 +108,7 @@
   "groups": {
     "add": "新增分组",
     "all": "全部",
+    "bar": "剪贴板分组",
     "customIcon": "自定义 SVG",
     "delete": "删除分组",
     "deleteConfirmDescription": "删除「{{group}}」后，该分组会从分组栏移除；已有剪贴板记录会保留，并回到未分组状态。",
@@ -45,23 +124,46 @@
     "more": "更多分组",
     "name": "名称",
     "namePlaceholder": "输入分组名称",
+    "pinned": "置顶",
     "removeIcon": "删除自定义图标",
+    "retentionDays": "保留天数",
+    "retentionDescription": "留空则继承全局策略，输入 0 则永久保留。缩短保留周期可能使旧记录到期。",
+    "retentionInherit": "使用全局保留策略",
     "text": "文本",
     "uploadSvg": "上传 SVG",
     "useCustomIcon": "使用自定义 SVG"
   },
   "header": {
     "clearRecords": "清空记录",
-    "logoAlt": "EcoPaste 标志",
+    "logoAlt": "EcoPasteSuper 标志",
     "moreActions": "更多操作",
     "openPreference": "偏好设置",
     "pin": "固定窗口",
     "searchPlaceholder": "搜索剪贴板...",
     "unpin": "取消固定"
   },
+  "mergeOptions": {
+    "case": "字母大小写",
+    "dedupLines": "去除重复行",
+    "dropBlankLines": "去除空行",
+    "formatJson": "格式化 JSON",
+    "lower": "转为小写",
+    "trim": "去除首尾空白",
+    "unchanged": "保持原样",
+    "upper": "转为大写"
+  },
   "note": {
     "placeholder": "为这条记录添加备注...",
     "title": "编辑备注"
+  },
+  "queue": {
+    "clear": "清空",
+    "hint": "Ctrl/Cmd+Shift+V 粘贴下一项",
+    "moveDown": "下移",
+    "moveUp": "上移",
+    "pasteNext": "粘贴下一项",
+    "remove": "移除",
+    "title": "粘贴队列（{{count}} 项）"
   },
   "quickActions": {
     "copy": "复制",
@@ -80,9 +182,16 @@
     "star": "收藏",
     "starActive": "取消收藏"
   },
+  "selection": {
+    "copied": "已复制选中内容",
+    "copy": "复制选中",
+    "paste": "粘贴选中",
+    "selectText": "请选择要复制的文字。"
+  },
   "shortcuts": {
     "closePreviewFilterWindow": "关闭预览 / 筛选 / 窗口",
-    "copySelected": "复制选中项",
+    "cloudSync": "立即同步或配置云端",
+    "copySelected": "复制选中项或选中文字",
     "createGroup": "新增分组",
     "deleteSelected": "删除选中项",
     "favoriteSelected": "收藏 / 取消收藏",
@@ -92,23 +201,44 @@
     "openPreference": "打开偏好设置窗口",
     "openSelected": "打开链接 / 邮箱 / 文件位置",
     "pasteNth": "粘贴前 10 项",
+    "pasteQueueNext": "粘贴队列下一项",
     "pasteSelected": "粘贴选中项",
     "pasteSelectedPlain": "粘贴选中项为纯文本",
+    "pasteTextSelection": "粘贴选中文字",
     "pinSelected": "置顶 / 取消置顶",
     "pinWindow": "固定 / 取消固定窗口",
     "previewSelected": "按住预览选中项",
+    "selectAllLoaded": "全选已加载条目",
     "showShortcuts": "显示快捷键",
     "switchCategory": "切换分类",
     "switchCustomGroup": "切换自定义分组",
+    "toggleFilters": "打开 / 关闭筛选",
     "toggleRange": "切换全部 / 收藏"
   },
+  "sync": {
+    "busy": "同步正在进行中，请稍候",
+    "done": "同步完成：拉取 {{pulled}} 条、应用删除 {{deleted}} 条",
+    "status": {
+      "error": "同步失败",
+      "failed": "上次同步失败，点击重试",
+      "idle": "立即同步",
+      "success": "同步成功",
+      "syncing": "同步中…",
+      "unconfigured": "未配置云端同步，点击前往设置"
+    },
+    "title": "立即同步"
+  },
   "types": {
+    "code": "代码",
     "color": "颜色",
+    "command": "指令",
     "email": "邮箱",
     "files": "文件",
     "html": "HTML",
     "image": "图片",
+    "markdown": "Markdown",
     "path": "路径",
+    "richText": "富文本",
     "rtf": "RTF",
     "text": "文本",
     "url": "链接"

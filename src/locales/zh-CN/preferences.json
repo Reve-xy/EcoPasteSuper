@@ -1,15 +1,15 @@
 {
   "about": {
     "checkUpdates": "检查更新",
-    "sponsor": "赞赏支持",
-    "sponsorHint": "如果 EcoPaste 帮到了你，可以给项目一点支持。",
-    "sponsorQrAlt": "赞赏二维码"
+    "diagnosticsCopied": "诊断信息已复制",
+    "diagnosticsCopyFailed": "无法复制诊断信息",
+    "diagnosticsText": "应用：{{name}} {{appVersion}}\n系统：{{system}} {{systemVersion}}\n应用架构：{{architecture}}"
   },
   "backup": {
     "export": {
       "confirmPassword": "确认密码",
       "confirmRequired": "请再次输入备份密码",
-      "encryptedHint": "备份会用你输入的密码加密。EcoPaste 不会保存密码，忘记后无法恢复。",
+      "encryptedHint": "备份会用你输入的密码加密。EcoPasteSuper 不会保存密码，忘记后无法恢复。",
       "modeEncrypted": "加密备份（推荐）",
       "modePlain": "明文备份",
       "ok": "选择保存位置",
@@ -23,24 +23,26 @@
       "plainConfirmRequired": "请确认明文备份风险",
       "plainWarning": "任何拿到文件的人都可以直接读取备份内容。",
       "plainWarningTitle": "明文备份不受密码保护",
-      "title": "导出 EcoPaste 备份"
+      "title": "导出 EcoPasteSuper 备份"
     },
-    "fileFilter": "EcoPaste 备份",
+    "fileFilter": "EcoPasteSuper 备份",
     "import": {
-      "fileFallback": "EcoPaste 备份文件",
+      "fileFallback": "EcoPasteSuper 备份文件",
       "ok": "导入",
       "overwriteConfirm": "我已阅读风险提示，确认覆盖当前数据",
       "overwriteConfirmRequired": "请确认覆盖导入风险",
       "overwriteOkConfirm": "阅读风险并勾选",
       "overwriteOkCountdown": "阅读风险并勾选（{{seconds}}s）",
-      "overwriteWarning": "覆盖导入会立即替换已选择的当前数据。合并导入更适合日常恢复；只有确定要以备份为准时再选择覆盖。",
+      "overwriteWarning": "覆盖导入会用备份替换本机的剪贴板历史和偏好设置。只有确认要还原到此备份时才继续。",
       "password": "备份密码",
       "passwordRequired": "请输入备份密码",
-      "pickTitle": "选择 EcoPaste 备份",
+      "pickTitle": "选择 EcoPasteSuper 备份",
+      "restoreSettings": "同时恢复偏好设置",
+      "restoreSettingsHint": "同时应用备份的语言、快捷键、应用过滤和历史保留规则等设置。",
       "strategy": "导入方式",
       "strategyMerge": "合并导入",
       "strategyOverwrite": "覆盖导入",
-      "title": "导入 EcoPaste 备份",
+      "title": "导入 EcoPasteSuper 备份",
       "typeEncrypted": "加密备份，导入时需要密码",
       "typePlain": "未加密备份"
     },
@@ -48,6 +50,318 @@
       "encrypted": "已识别加密备份。导入时需要输入备份密码。",
       "plain": "已识别明文备份。"
     }
+  },
+  "baiduOcr": {
+    "apiKey": "API Key",
+    "apiKeyPlaceholder": "百度智能云控制台获取",
+    "cleared": "已断开百度 OCR 服务",
+    "configured": "已配置（留空保持不变）",
+    "disconnect": "断开并清空配置",
+    "privacyHint": "识别在云端进行：新采集的图片会上传至百度服务器后再返回识别文字。免费额度为个人认证 1000 次/月（通用标准版），超出后按量计费。",
+    "quotaHint": "超过 3MB 的图片会自动跳过识别，不消耗额度。",
+    "saved": "百度 OCR 配置已保存",
+    "secretKey": "Secret Key",
+    "secretKeyPlaceholder": "与 API Key 一同创建",
+    "test": "测试连接",
+    "testOk": "连接成功，凭据有效",
+    "title": "百度 OCR 服务"
+  },
+  "cloudOcr": {
+    "configure": "配置云端 OCR",
+    "disconnectConfirm": "断开该服务并清空凭据？",
+    "enable": "启用云端识别",
+    "enabled": "已启用云端识别",
+    "loadFailed": "无法读取已保存凭据的状态"
+  },
+  "cloudSync": {
+    "accessKeyId": "访问密钥 ID",
+    "activate": "使用此服务",
+    "archives": "上传文件原件 {{uploaded}} 个 · 下载 {{downloaded}} 个",
+    "auto": "定时同步",
+    "close": "关闭",
+    "current": "正在使用",
+    "editTitle": "配置 {{provider}}",
+    "everyHours": "每 {{hours}} 小时",
+    "favorites": "收藏模式",
+    "favoritesHint": "只同步所选范围内的收藏记录。",
+    "fileContents": "同步文件内容",
+    "fileContentsOff": "当前只同步文件名和路径。",
+    "fileContentsOn": "原件加密同步至接收端的下载目录，每条记录最多 64 MiB。",
+    "loadFailed": "读取云同步配置失败",
+    "loginPassword": "登录密码",
+    "metrics": {
+      "deletions": "已应用删除",
+      "received": "接收记录",
+      "receivedImages": "接收图片",
+      "uploaded": "上传记录"
+    },
+    "noConnection": "填写服务器地址和登录凭据",
+    "password": "加密密码",
+    "passwordMin": "加密密码至少需要 8 个字符",
+    "ranges": {
+      "all": "全部历史",
+      "categories": "按类别",
+      "files": "仅文件"
+    },
+    "retry": "重试",
+    "root": "根目录",
+    "running": "正在同步",
+    "saved": "已保存",
+    "scopeHint": "用于 {{provider}} 的上传和接收",
+    "storageHint": "加密密码用于同步和备份。多台设备同步时，使用相同的存放路径和加密密码。",
+    "succeeded": "上次同步成功",
+    "summary": "本轮同步 {{scope}}",
+    "summaryFavorites": "本轮同步 {{scope}} 中的收藏记录",
+    "syncDirectory": "存放路径",
+    "targets": "云服务",
+    "targetsHint": "每次只使用一个云服务同步",
+    "unavailable": "{{count}} 条文件记录暂缺原件。旧文件请在原件所在设备重新复制后同步。",
+    "unconfigured": "未配置"
+  },
+  "cloudTasks": {
+    "applyPreferences": "从云端应用",
+    "applySelected": "应用所选偏好",
+    "backupSchedule": "定时备份",
+    "confirmUpload": "用本机偏好更新 {{target}} 的云端副本？",
+    "createSnapshot": "创建快照",
+    "cronExpression": "Cron 表达式",
+    "cronHint": "按本机时间运行，支持五段表达式，如 0 2 * * *。",
+    "dailyTime": "每日执行时间",
+    "editSchedule": "设置定时",
+    "hours": "小时",
+    "intervalUnit": "间隔单位",
+    "intervalValue": "执行间隔",
+    "lastBackupFailed": "上次备份失败 · {{time}}",
+    "lastBackupOk": "上次备份成功 · {{time}}",
+    "manageSnapshots": "管理快照",
+    "minutes": "分钟",
+    "mode": {
+      "categories": "按类别",
+      "favorites": "仅收藏",
+      "full": "完整",
+      "lite": "精简"
+    },
+    "modeHint": {
+      "categories": "备份所选类别，可以进一步限定为收藏。",
+      "favorites": "备份收藏记录及关联图片。",
+      "full": "备份完整历史、图片和应用设置。",
+      "lite": "备份文本、富文本和链接等文本类别。"
+    },
+    "nextBackup": "下次备份 {{time}}",
+    "nextSync": "下次同步 {{time}}",
+    "preferenceSections": {
+      "appearance": "界面",
+      "capture": "采集",
+      "shortcuts": "快捷键"
+    },
+    "preferences": "偏好设置",
+    "preferencesApplied": "已应用所选偏好",
+    "preferencesHint": "单独加密保存界面、采集和快捷键偏好，可在另一台电脑选择应用。",
+    "preferencesUploaded": "偏好已加密上传",
+    "schedule": {
+      "cron": "Cron 表达式",
+      "daily": "每日",
+      "interval": "固定间隔",
+      "manual": "仅手动"
+    },
+    "schedules": "定时任务",
+    "scheduleTitle": "{{target}} 定时设置",
+    "selectPreferences": "选择要应用的偏好",
+    "snapshotListHint": "快照用于恢复历史。手动创建或定时备份后，文件才会出现在这里。",
+    "snapshotMode": "备份方式",
+    "syncSchedule": "定时同步",
+    "title": "备份与偏好",
+    "uploadPreferences": "上传本机偏好"
+  },
+  "deviceTransfer": {
+    "addPeer": "添加设备",
+    "address": "接收地址",
+    "addressCopied": "已复制接收地址",
+    "autoCopy": "接收后自动复制",
+    "autoCopyHint": "接收内容先保存到历史，开启后也会写入系统剪贴板。",
+    "autoTarget": "自动发送到",
+    "basicSettings": "基础配置",
+    "choosePeer": "选择一台设备",
+    "clipboardFailed": "内容已保存到对端历史，写入对端系统剪贴板失败。",
+    "copyAddress": "复制地址",
+    "copyPairing": "复制配对信息",
+    "copyToken": "复制令牌",
+    "delivered": "已送达",
+    "edit": "编辑",
+    "editPeer": "编辑设备",
+    "emptyPeers": "还没有配对设备",
+    "failed": "发送失败",
+    "failedSends": "近期自动发送失败",
+    "keepToken": "留空保留已保存的令牌",
+    "lanIp": "局域网 IP 地址",
+    "lastReceivedFiles": "上次收到文件 {{time}}",
+    "limits": "单次最多 64 MiB，文件保存到接收端的「下载 / EcoPasteSuper」。",
+    "loadFailed": "读取设备直传设置失败",
+    "manualHint": "手动发送时，右键历史记录并选择「发送到设备」。",
+    "modes": {
+      "categories": {
+        "description": "自动推送新复制的所选类别。",
+        "title": "按类别"
+      },
+      "favorites": {
+        "description": "将本机记录加入收藏时推送。",
+        "title": "收藏模式"
+      },
+      "files": {
+        "description": "新复制的文件和文件夹会自动发送原件。",
+        "title": "仅文件"
+      },
+      "manual": {
+        "description": "只发送手动选中的记录。",
+        "title": "仅手动"
+      }
+    },
+    "name": "设备名称",
+    "noPeers": "在接收端复制配对信息，然后在这里添加设备。",
+    "openReceivedFiles": "打开接收目录",
+    "pairing": "配对信息",
+    "pairingCopied": "已复制配对信息",
+    "pastePairing": "粘贴接收设备复制的配对信息",
+    "peers": "发送目标",
+    "port": "监听端口",
+    "pushRules": "自动发送",
+    "receive": "接收数据",
+    "receivedFiles": "接收文件",
+    "receivedFilesHint": "文件保存在「下载」里的 EcoPasteSuper 文件夹。",
+    "receiveHint": "在同一局域网内发送剪贴板记录与文件。",
+    "receiverStartHint": "开启接收后，就能复制配对信息到发送设备。",
+    "receiving": "接收中",
+    "remove": "移除",
+    "removeConfirm": "移除设备「{{name}}」？",
+    "retry": "重试",
+    "retrySend": "重发",
+    "ruleSaved": "已保存推送规则",
+    "saveRule": "保存推送规则",
+    "send": "发送",
+    "sendTab": "发送数据",
+    "sendTo": "发送到设备",
+    "service": "接收服务",
+    "test": "测试连接",
+    "tested": "连接测试通过",
+    "token": "访问令牌",
+    "tokenCopied": "已复制访问令牌",
+    "transferSettings": "数据互传"
+  },
+  "maintenance": {
+    "appIcons": "应用图标",
+    "cacheCleaned": "已清理 {{count}} 个缓存文件，释放 {{size}}",
+    "cleanCache": "清理孤立资源",
+    "database": "数据库",
+    "fileIcons": "文件图标",
+    "hint": "清理孤立资源按数据库引用校验；数据库收缩（VACUUM）耗时与库大小相关。",
+    "loadFailed": "无法读取存储占用。",
+    "originImages": "图片原图",
+    "other": "其它资源",
+    "thumbnails": "缩略图",
+    "title": "存储与清理",
+    "total": "实际占用合计",
+    "vacuum": "收缩数据库",
+    "vacuumed": "数据库已收缩"
+  },
+  "recycle": {
+    "close": "关闭",
+    "columns": {
+      "actions": "操作",
+      "deletedAt": "删除时间",
+      "size": "大小",
+      "summary": "内容"
+    },
+    "empty": "回收站为空",
+    "noSummary": "（无摘要）",
+    "purge": "彻底删除",
+    "purgeAll": "清空回收站",
+    "purgeAllConfirm": "将彻底删除全部回收条目，不可恢复，确定？",
+    "purgeConfirm": "彻底删除后不可恢复，确定？",
+    "purged": "已彻底删除 {{count}} 条",
+    "restore": "恢复",
+    "restored": "已恢复到历史列表",
+    "restoreMissed": "该条目已失效，可能刚被恢复或清理",
+    "title": "回收站",
+    "totalItems": "共 {{count}} 条"
+  },
+  "s3": {
+    "accessKey": "访问密钥 ID",
+    "auto6h": "每 6 小时",
+    "auto12h": "每 12 小时",
+    "auto24h": "每天",
+    "autoBackup": "自动备份",
+    "autoBackupHint": "按固定间隔上传一份完整的加密快照，用于整机恢复。",
+    "autoOff": "关闭",
+    "backupDone": "云端备份已上传",
+    "backupNow": "立即备份",
+    "bucket": "存储桶",
+    "configured": "已保存，留空则保持不变",
+    "connected": "已连接云端",
+    "deleteConfirm": "将删除云端备份 {{fileName}}，删除后无法再从云端恢复它。",
+    "deleteTitle": "删除云端备份",
+    "device": "设备",
+    "disconnect": "断开连接",
+    "disconnectConfirm": "断开会清除本机保存的连接信息和密钥，云端已有的备份不会被删除。确定断开？",
+    "disconnectDone": "已断开云端连接",
+    "e2eHint": "上传内容始终为端到端加密密文",
+    "editConnection": "编辑连接",
+    "empty": "云端暂无备份",
+    "endpoint": "服务端点",
+    "invalidUrl": "请输入以 http:// 或 https:// 开头的有效地址",
+    "lastBackup": "上次备份 {{time}}",
+    "lastBackupFailed": "上次备份失败",
+    "lastSync": "上次同步 {{time}}",
+    "lastSyncFailed": "上次同步失败",
+    "neverBackedUp": "尚未备份",
+    "neverSynced": "尚未同步",
+    "password": "备份密码",
+    "passwordHelp": "至少 8 位，用于加密备份内容；忘记后无法恢复。",
+    "passwordMin": "备份密码至少需要 8 个字符",
+    "passwordPlaceholder": "至少 8 位",
+    "prefix": "路径前缀",
+    "prefixHint": "可选。加在每个对象键前面的一段路径，用来隔开不同用途或团队的数据。",
+    "providerS3": "S3 兼容存储",
+    "providerWebdav": "WebDAV",
+    "refresh": "刷新列表",
+    "region": "区域",
+    "regionHint": "留空时自动识别",
+    "restore": "恢复",
+    "restoreDone": "恢复完成",
+    "restoreMerge": "合并恢复",
+    "restoreMergeHint": "把备份里的记录并入当前历史，已有记录保持不变。",
+    "restoreOverwrite": "覆盖恢复",
+    "restoreOverwriteHint": "用备份替换本机的剪贴板历史和偏好设置。",
+    "restoreTitle": "恢复云端备份",
+    "restoring_merge": "合并中…",
+    "restoring_overwrite": "覆盖中…",
+    "retention": "保留份数",
+    "retentionHint": "超出后自动删除最旧的云端快照，0 表示不限。",
+    "saved": "云端备份配置已保存",
+    "secretKey": "访问密钥",
+    "size": "大小",
+    "snapshots": "云端快照",
+    "stage": {
+      "download": "正在下载…",
+      "export": "正在导出…",
+      "import": "正在导入…",
+      "retention": "正在清理旧快照…",
+      "upload": "正在上传…"
+    },
+    "sync1h": "每 1 小时",
+    "sync6h": "每 6 小时",
+    "sync12h": "每 12 小时",
+    "sync24h": "每天",
+    "syncInterval": "增量同步",
+    "syncIntervalHint": "在登录了同一云端的多台设备之间同步剪贴板变更。",
+    "syncNow": "立即同步",
+    "syncOff": "仅手动",
+    "test": "测试连接",
+    "testOk": "连接成功（{{ms}} ms）",
+    "time": "备份时间",
+    "title": "云端备份与同步",
+    "webdavPassword": "应用密码",
+    "webdavUrl": "服务器地址",
+    "webdavUsername": "账号"
   },
   "schema": {
     "captureKinds": {
@@ -57,6 +371,8 @@
       "rtf": "RTF 内容",
       "text": "纯文本"
     },
+    "invalidInteger": "请输入允许范围内的整数。",
+    "invalidSize": "请按非负整数填写大小（单位 MB），填 0 表示不限。",
     "numberSuffixes": {
       "files": "个",
       "gb": "GB",
@@ -84,17 +400,23 @@
         "title": "外观与语言"
       },
       "backup": {
-        "description": "导出或导入 EcoPaste 备份包。",
+        "description": "导出或导入 EcoPasteSuper 备份包。",
         "title": "备份迁移"
       },
       "capture": {
         "title": "内容类型"
+      },
+      "cloudSync": {
+        "title": "云同步"
       },
       "control": {
         "title": "系统入口"
       },
       "copy": {
         "title": "复制反馈"
+      },
+      "deviceTransfer": {
+        "title": "设备直传"
       },
       "diagnostics": {
         "title": "诊断恢复"
@@ -143,16 +465,17 @@
       "about": {
         "checkUpdates": {
           "controlLabel": "检查更新",
-          "description": "检查 EcoPaste 是否有可用的新版本。",
+          "description": "检查 EcoPasteSuper 是否有可用的新版本。",
           "title": "检查更新"
         },
-        "github": {
+        "copyDiagnostics": {
+          "controlLabel": "复制诊断信息",
+          "description": "复制应用版本、系统版本和应用架构，方便报告问题。",
+          "title": "诊断信息"
+        },
+        "repository": {
           "controlLabel": "打开",
           "title": "GitHub"
-        },
-        "sponsor": {
-          "description": "如果 EcoPaste 帮到了你，可以给项目一点支持。",
-          "title": "赞赏支持"
         }
       },
       "actions": {
@@ -180,6 +503,14 @@
           "description": "关闭后，已置顶记录不会显示删除入口，也不会响应删除快捷操作。",
           "title": "允许删除置顶条目"
         },
+        "imageSaveDirectory": {
+          "controlLabel": "选择文件夹",
+          "defaultValue": "系统下载目录",
+          "description": "设置「另存图片」对话框打开时的位置。保存时可以选择其他目录。",
+          "pickFailed": "无法打开文件夹选择器。",
+          "resetLabel": "使用默认",
+          "title": "图片保存目录"
+        },
         "visible": {
           "controlLabel": "管理",
           "description": "选择鼠标悬停在记录上时显示的操作按钮。",
@@ -187,6 +518,10 @@
         }
       },
       "appearance": {
+        "codeHighlight": {
+          "description": "为代码类记录启用语法高亮渲染。",
+          "title": "代码语法高亮"
+        },
         "fileMaxCount": {
           "description": "限制文件记录在列表卡片中最多显示的文件数量。",
           "title": "文件最多显示数量"
@@ -196,12 +531,26 @@
           "title": "图片最大显示高度"
         },
         "language": {
-          "description": "切换 EcoPaste 的界面语言。",
+          "description": "切换 EcoPasteSuper 的界面语言。",
           "options": {
             "en-US": "English",
             "zh-CN": "简体中文"
           },
           "title": "语言"
+        },
+        "layout": {
+          "description": "选择剪贴板分组栏的位置。默认显示在搜索栏下方。",
+          "options": {
+            "bottom": "底部",
+            "classic": "默认",
+            "right": "右侧",
+            "sideNav": "左侧"
+          },
+          "title": "分组栏位置"
+        },
+        "reduceMotion": {
+          "description": "减少切换、滚动和预览动画。关闭此项时跟随系统的减少动画偏好。",
+          "title": "减少动画"
         },
         "showOriginalPreview": {
           "description": "有备注的记录默认显示备注，鼠标移入卡片时临时显示原始内容。",
@@ -222,6 +571,11 @@
         }
       },
       "backup": {
+        "cloudSnapshots": {
+          "controlLabel": "管理快照",
+          "description": "管理加密快照、定时备份和恢复。",
+          "title": "云端快照"
+        },
         "exportHistory": {
           "controlLabel": "导出",
           "description": "导出 .ecopastebak 备份包，默认使用密码加密。",
@@ -231,28 +585,52 @@
           "controlLabel": "导入",
           "description": "导入 .ecopastebak 备份包，支持合并或覆盖恢复。",
           "title": "导入备份"
+        },
+        "s3Cloud": {
+          "controlLabel": "配置",
+          "description": "配置 S3 或 WebDAV 的登录凭据、存放路径和加密密码。",
+          "title": "云服务"
         }
       },
       "capture": {
+        "excludedFileExtensions": {
+          "description": "有实际文件被排除时，只保存同一次复制中剩余的文件。目录保留，路径文字和缩略图不作为替代收录。",
+          "placeholder": "每行一个扩展名，例如 .pdf 或 tar.gz",
+          "title": "不收录的文件扩展名"
+        },
         "files": {
-          "description": "关闭后，复制的文件和文件夹不会进入历史。",
+          "description": "收录文件和文件夹。如果复制图片时应用同时提供文件与位图，将按已启用格式的采集顺序保存。",
           "title": "文件和文件夹"
         },
         "html": {
-          "description": "关闭后，带 HTML 格式的网页富文本不会进入历史。",
+          "description": "收录富文本的 HTML 表示。关闭后，同一次复制提供的纯文本等格式仍可按顺序收录。",
           "title": "HTML 内容"
         },
         "image": {
           "description": "关闭后，剪贴板中的图片不会进入历史。",
           "title": "图片"
         },
+        "maxFileMb": {
+          "description": "限制每个文件的大小，无法读取大小的文件也会跳过。目录不受限制，0 表示不限。",
+          "title": "单个文件大小上限"
+        },
         "maxImageMb": {
-          "description": "图片超过此大小时不会进入历史。设为 0 表示不限制。",
+          "description": "按收录的 PNG 数据大小判断，超过上限的图片跳过。可填小数，0 表示不限。",
           "title": "图片最大收录大小"
         },
         "maxTextMb": {
           "description": "文本、HTML 或 RTF 超过此大小时不会进入历史。设为 0 表示不限制。",
           "title": "文本最大收录大小"
+        },
+        "ocr": {
+          "description": "使用本机引擎离线识别新收录图片中的文字，识别结果可用于搜索。",
+          "options": {
+            "baidu": "百度识别",
+            "off": "关闭",
+            "system": "本机识别",
+            "zhipu": "智谱识别"
+          },
+          "title": "图片文字识别（OCR）"
         },
         "order": {
           "controlLabel": "管理",
@@ -263,33 +641,54 @@
           "description": "关闭后，带 RTF 格式的文档富文本不会进入历史。",
           "title": "RTF 内容"
         },
+        "statsCollect": {
+          "description": "在本机按天累计采集、新增、重复、应用内复制和粘贴次数，可在「数据 → 使用统计」查看。关闭后保留已有统计。",
+          "title": "使用统计采集"
+        },
         "text": {
           "description": "关闭后，复制的纯文本不会进入历史。",
           "title": "纯文本"
         }
       },
+      "cloudSync": {
+        "scope": {
+          "description": "选择按类别、收藏或仅文件同步，设置文件原件传输。",
+          "title": "同步范围"
+        },
+        "tasks": {
+          "description": "管理当前目标的快照、定时任务和云端偏好。",
+          "title": "备份与偏好"
+        }
+      },
       "control": {
         "autoStart": {
-          "description": "登录系统后自动启动 EcoPaste。",
+          "description": "登录系统后自动启动 EcoPasteSuper。",
           "macos": {
-            "description": "登录后自动启动 EcoPaste。",
+            "description": "登录后自动启动 EcoPasteSuper。",
             "title": "登录时启动"
           },
           "title": "开机启动",
           "windows": {
-            "description": "登录后自动启动 EcoPaste。",
+            "description": "登录后自动启动 EcoPasteSuper。",
             "title": "开机启动"
           }
         },
+        "demoMask": {
+          "controlLabel": "切换",
+          "description": "遮挡历史列表与预览中的正文内容，适合屏幕共享 / 演示场景；托盘菜单也可快速切换。",
+          "disabledToast": "已退出演示遮挡",
+          "enabledToast": "已进入演示遮挡",
+          "title": "演示遮挡模式"
+        },
         "dockIcon": {
-          "description": "在系统桌面栏显示 EcoPaste 图标。",
+          "description": "在系统桌面栏显示 EcoPasteSuper 图标。",
           "macos": {
-            "description": "在程序坞显示 EcoPaste 图标。",
+            "description": "在程序坞显示 EcoPasteSuper 图标。",
             "title": "程序坞图标"
           },
           "title": "桌面栏图标",
           "windows": {
-            "description": "在任务栏显示 EcoPaste 图标。",
+            "description": "剪贴板窗口显示时，在 Windows 任务栏提供窗口按钮。系统托盘图标可单独设置。",
             "title": "任务栏图标"
           }
         },
@@ -299,21 +698,21 @@
           "title": "重新打开引导"
         },
         "trayIcon": {
-          "description": "在系统状态栏显示 EcoPaste 图标。",
+          "description": "在系统状态栏显示 EcoPasteSuper 图标。",
           "macos": {
-            "description": "在菜单栏显示 EcoPaste 图标。",
+            "description": "在菜单栏显示 EcoPasteSuper 图标。",
             "title": "菜单栏图标"
           },
           "title": "状态栏图标",
           "windows": {
-            "description": "在系统托盘显示 EcoPaste 图标。",
+            "description": "在系统托盘显示 EcoPasteSuper 图标。",
             "title": "系统托盘图标"
           }
         }
       },
       "copy": {
         "hideWindow": {
-          "description": "从历史复制记录后，自动隐藏剪贴板窗口。",
+          "description": "从历史复制后自动隐藏窗口。窗口已固定时继续显示。",
           "title": "复制后隐藏窗口"
         },
         "plainDefault": {
@@ -330,7 +729,54 @@
           "title": "复用时更新记录"
         }
       },
+      "deviceTransfer": {
+        "peers": {
+          "description": "添加设备或测试连接。",
+          "title": "发送目标"
+        },
+        "receive": {
+          "description": "局域网接收服务、端口、地址和访问令牌。",
+          "title": "本机接收"
+        },
+        "rules": {
+          "description": "仅手动、收藏模式、按类别和仅文件。",
+          "title": "设备直传同步范围"
+        }
+      },
       "diagnostics": {
+        "gnomeWayland": {
+          "checking": "正在读取 GNOME 扩展状态…",
+          "controlLabel": "管理",
+          "description": "在 GNOME Wayland 会话中接入剪贴板历史、全局快捷键和自动粘贴。",
+          "enable": "启用扩展",
+          "failures": {
+            "refresh": "无法读取扩展状态。请稍后刷新。",
+            "setup": "设置 GNOME 扩展失败。请刷新状态后重试。"
+          },
+          "guidance": {
+            "disabled": "启用后，EcoPasteSuper 可与当前 GNOME 会话通信。",
+            "error": "请在 GNOME 扩展管理器中检查扩展，然后刷新状态。",
+            "missing": "将 EcoPasteSuper 扩展安装到当前用户的 GNOME 扩展目录。",
+            "needsRelogin": "请注销并重新登录 GNOME，返回此处刷新状态，然后启用扩展。",
+            "notApplicable": "此扩展用于 GNOME Wayland 会话。",
+            "ready": "可在 GNOME 扩展管理器中停用此扩展。",
+            "starting": "请等待扩展完成连接，然后刷新状态。",
+            "unsupported": "请使用受支持的 GNOME Wayland 会话。"
+          },
+          "install": "安装扩展",
+          "refresh": "刷新状态",
+          "states": {
+            "disabled": "扩展未启用",
+            "error": "扩展连接异常",
+            "missing": "扩展未安装",
+            "needsRelogin": "需重新登录 GNOME",
+            "notApplicable": "当前会话无需扩展",
+            "ready": "扩展已就绪",
+            "starting": "正在连接扩展",
+            "unsupported": "当前桌面环境暂不支持"
+          },
+          "title": "GNOME Wayland 集成"
+        },
         "resetPreferences": {
           "confirmContent": "这会恢复所有偏好默认值，但不会删除剪贴板历史记录。",
           "confirmTitle": "重置所有偏好？",
@@ -384,6 +830,10 @@
         }
       },
       "history": {
+        "cleanupConfirm": {
+          "content": "新的保留设置会立即清理 {{count}} 条普通记录，收藏和置顶的记录不受影响。清理是直接删除，无法从回收站恢复。",
+          "title": "会立即清理历史记录"
+        },
         "cleanupIntervalHours": {
           "description": "每隔指定小时检查并清理一次历史记录，0 表示关闭周期性清理；应用启动时仍会清理一次。",
           "title": "自动清理周期"
@@ -393,7 +843,7 @@
           "title": "最大保留条数"
         },
         "retention": {
-          "description": "超过该天数的普通记录会自动清理；收藏和置顶始终保留，0 表示不按时间清理。",
+          "description": "超过保留周期的普通记录会自动清理，收藏和置顶始终保留。0 表示不按时间清理。",
           "title": "保留周期"
         }
       },
@@ -414,6 +864,24 @@
           "controlLabel": "打开",
           "description": "打开用于排查问题的运行日志目录。",
           "title": "日志目录"
+        },
+        "maintenance": {
+          "title": "存储与清理"
+        },
+        "recycleBin": {
+          "controlLabel": "管理",
+          "description": "普通删除可在回收站恢复，最长保留 7 天。超过 200 MiB 时先清理最早的记录。敏感记录直接删除。",
+          "title": "回收站"
+        },
+        "storageMaintenance": {
+          "controlLabel": "维护",
+          "description": "实际占用分项、孤立资源清理与数据库收缩。",
+          "title": "存储与清理"
+        },
+        "usageStats": {
+          "controlLabel": "查看",
+          "description": "采集与复用趋势、来源分布与常用内容（仅本机累计）。",
+          "title": "使用统计"
         }
       },
       "organizing": {
@@ -465,7 +933,7 @@
           "title": "辅助功能访问权限"
         },
         "adminRestartConfirm": {
-          "content": "EcoPaste 需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
+          "content": "EcoPasteSuper 需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
           "ok": "重启",
           "title": "需要重启"
         },
@@ -474,7 +942,7 @@
           "title": "完全磁盘访问权限"
         },
         "runAsAdministrator": {
-          "description": "用于以管理员权限重启 EcoPaste，并在需要时让后续启动保持提权运行。",
+          "description": "用于以管理员权限重启 EcoPasteSuper，并在需要时让后续启动保持提权运行。",
           "title": "管理员权限启动"
         }
       },
@@ -495,6 +963,12 @@
         "space": {
           "description": "按住空格键时预览当前选中的记录。",
           "title": "空格键预览"
+        }
+      },
+      "reuse": {
+        "favoriteManualSort": {
+          "description": "开启后收藏分组内可拖拽卡片调整顺序。",
+          "title": "收藏手动排序"
         }
       },
       "search": {
@@ -537,8 +1011,16 @@
           "placeholder": "Alt+X",
           "title": "打开偏好设置窗口"
         },
+        "pastePlain": {
+          "description": "将系统剪贴板中的文字或文件路径作为纯文本粘贴，并将剪贴板内容替换为纯文本。",
+          "title": "全局纯文本粘贴"
+        },
+        "showHints": {
+          "description": "按住 Ctrl / ⌘ 可查看列表和工具栏的快捷键角标。关闭角标后仍可使用快捷键。",
+          "title": "显示快捷键角标"
+        },
         "winV": {
-          "description": "按 Win+V 唤起 EcoPaste，替代 Windows 系统剪贴板历史面板。",
+          "description": "按 Win+V 唤起 EcoPasteSuper，替代 Windows 系统剪贴板历史面板。",
           "title": "接管 Win+V"
         }
       },
@@ -560,7 +1042,7 @@
       },
       "updates": {
         "autoCheck": {
-          "description": "定期检查 EcoPaste 是否有可用的新版本。",
+          "description": "定期检查 EcoPasteSuper 是否有可用的新版本。",
           "title": "自动检查更新"
         },
         "beta": {
@@ -583,7 +1065,7 @@
       },
       "window": {
         "idleDestroySeconds": {
-          "description": "偏好设置、预览和右键菜单等非剪贴板窗口隐藏超过此时间后释放 WebView，下次使用时自动重建。",
+          "description": "偏好设置、预览和二级菜单隐藏超时后释放。Windows 一级右键菜单随剪贴板常驻，可直接打开。",
           "title": "非剪贴板窗口空闲释放"
         },
         "lightweightMode": {
@@ -634,6 +1116,7 @@
         }
       }
     },
+    "sizeTooLarge": "大小不能超过 {{max}} MB。",
     "tabs": {
       "about": {
         "title": "关于"
@@ -653,6 +1136,9 @@
       "shortcuts": {
         "title": "快捷键"
       },
+      "sync": {
+        "title": "同步"
+      },
       "workflow": {
         "title": "界面"
       }
@@ -662,6 +1148,8 @@
     "empty": "没有找到相关设置",
     "placeholder": "搜索配置项"
   },
+  "shortcutSystemPaste": "系统粘贴",
+  "shortcutUnavailable": "此快捷键未生效。可能已被系统或其他应用占用，请换一个组合键。",
   "status": {
     "alwaysOn": "默认能力",
     "comingSoon": "未来能力",
@@ -676,10 +1164,139 @@
   },
   "storageLocation": {
     "change": "更改数据目录",
+    "changeConfirmContent": "将把当前的历史记录、设置和资源缓存迁移到所选位置。如果该位置已有 EcoPasteSuper 数据，会直接切换到那份数据，不会覆盖。",
+    "changeConfirmTitle": "更改数据目录",
+    "fallbackDescription": "原数据目录暂时不可用，本次使用默认目录，原数据没有改动。目录恢复后重启即可继续使用：{{path}}",
     "open": "打开数据目录",
     "pickTitle": "选择新的数据目录位置",
     "reset": "还原默认目录",
     "resetConfirmContent": "将把当前历史数据库、设置文件和资源缓存迁回默认数据目录，并在迁移成功后删除当前自定义数据目录。",
     "resetConfirmTitle": "还原默认数据目录"
+  },
+  "storageStats": {
+    "all": "全部",
+    "chartHint": "柱高经平方根缩放，悬停查看数量和大小",
+    "clean": "确认清理",
+    "cleanByTypeTitle": "按类型清理",
+    "cleaned": "已清理 {{count}} 条记录",
+    "cleanHint": "选择类型后预览清理范围，收藏和置顶记录会保留。",
+    "cleaning": "清理中…",
+    "cleanSelected": "清理选中（{{count}}）",
+    "confirmCount": "预计删除：{{count}} 条",
+    "confirmExpiryHint": "确认在 5 分钟内有效；超时或记录被修改后需重新预览。",
+    "confirmProtected": "受收藏 / 置顶保护跳过：{{count}} 条",
+    "confirmSize": "内容体积：{{size}}",
+    "confirmSizeHint": "内容体积不等于保证释放的磁盘空间。",
+    "confirmSummary": "将按当前筛选（已选 {{count}} 类 + 时间范围）清理记录：",
+    "confirmTitle": "确认清理",
+    "countColumn": "数量",
+    "custom": "自定义",
+    "customEnd": "结束日期",
+    "customOrder": "结束日期不能早于开始日期",
+    "customRequired": "请选择开始与结束日期",
+    "customSpan": "自定义范围不能超过 10 年",
+    "customStart": "开始日期",
+    "empty": "没有符合条件的记录",
+    "favorite": "仅收藏",
+    "last7Days": "近7天",
+    "last30Days": "近30天",
+    "loadFailed": "无法加载存储统计",
+    "markdownShort": "MD",
+    "month": "本月",
+    "occupiedSpace": "内容体积",
+    "rangeAll": "全部",
+    "recordsCount": "历史记录数量",
+    "refresh": "刷新存储统计",
+    "scope": "记录范围",
+    "sizeColumn": "大小",
+    "timeRange": "时间范围",
+    "title": "存储统计",
+    "today": "今天",
+    "typeColumn": "类型",
+    "typeDistribution": "内容类型分布",
+    "week": "本周"
+  },
+  "syncConfig": {
+    "confirmPassword": "确认密码",
+    "confirmRequired": "请再次输入配置文件密码",
+    "exportAction": "导出配置",
+    "exported": "已导出加密配置",
+    "exportPasswordPlaceholder": "设置至少 {{min}} 个字符的密码",
+    "exportTitle": "导出 {{target}} 配置",
+    "fileFilter": "EcoPasteSuper 加密同步配置",
+    "filePickerFailed": "无法打开文件选择窗口",
+    "importAction": "导入配置",
+    "imported": "已导入同步配置",
+    "importPasswordPlaceholder": "输入导出时设置的密码",
+    "importTitle": "导入 {{target}} 配置",
+    "menu": "配置文件",
+    "menuLabel": "{{target}}配置文件",
+    "password": "配置文件密码",
+    "passwordHint": "请设置至少 12 个字符的独立密码。另一台设备需要此密码才能导入，忘记后需要重新导出。",
+    "passwordMismatch": "两次输入的密码不一致",
+    "passwordTooShort_one": "请输入至少 {{count}} 个字符的密码",
+    "passwordTooShort_other": "请输入至少 {{count}} 个字符的密码",
+    "pickExport": "保存加密配置文件",
+    "pickImport": "选择加密配置文件",
+    "replaceConnection": "导入会替换该服务的连接设置、存放路径和加密密码。",
+    "replaceDevice": "导入会替换监听端口、发送目标与直传规则。本机接收开关和本机令牌沿用现有设置。",
+    "restoreCloudSettings": "同时恢复这个目标的同步范围和自动同步间隔。"
+  },
+  "syncScope": {
+    "categories": "选择类别",
+    "needCategory": "请至少选择一个类别",
+    "range": "记录范围",
+    "selected": "已选 {{count}} / {{total}}",
+    "title": "同步范围"
+  },
+  "usageStats": {
+    "categoryStart": "分类统计从 {{date}} 开始，当天数据可能不完整",
+    "clear": "清空统计",
+    "clearConfirm": "将删除全部使用统计数据（不影响剪贴板记录与统计开关）。",
+    "cleared": "已清空统计数据",
+    "clearTitle": "清空使用统计",
+    "empty": "该时间段暂无统计数据",
+    "favoriteItems": "收藏记录",
+    "imageItems": "图片记录",
+    "incomplete": "统计可能不完整：期间存在记录失败",
+    "legend": "趋势图例",
+    "localOnly": "统计数据仅保存在本机",
+    "metric": {
+      "capture": "总采集"
+    },
+    "noCategoryData": "尚无分类数据：分类统计从本版本首次采集后开始记录，历史不回补",
+    "noPreview": "（无预览）",
+    "noSources": "该时间段暂无采集来源数据",
+    "noTopUsed": "暂无常用内容",
+    "range": {
+      "last7Days": "近7天",
+      "last30Days": "近30天",
+      "thisMonth": "本月",
+      "thisWeek": "本周"
+    },
+    "rangeLabel": "统计时间范围",
+    "refresh": "刷新",
+    "since": "统计自 {{date}} 起累计",
+    "sources": "来源应用分布",
+    "statsDisabled": "统计采集已关闭，期间不会新增记录",
+    "title": "使用统计",
+    "topUsed": "常用内容",
+    "totalItems": "当前记录",
+    "trend": "每日采集趋势",
+    "trendHint": "事件口径：自统计启用起累计",
+    "unknownSource": "未知来源"
+  },
+  "zhipuOcr": {
+    "apiKey": "API Key",
+    "apiKeyPlaceholder": "bigmodel.cn 控制台创建",
+    "cleared": "已断开智谱 OCR 服务",
+    "configured": "已配置（留空保持不变）",
+    "disconnect": "断开并清空配置",
+    "privacyHint": "识别在云端进行：新采集的图片会上传至智谱服务器后再返回识别文字。使用 GLM-4V-Flash 免费模型（有限速档），费用政策以开放平台为准。",
+    "quotaHint": "开放平台需单独创建标准 API Key（与 Coding Plan 套餐额度互不通用）。",
+    "saved": "已保存智谱 OCR 配置",
+    "test": "测试连接",
+    "testOk": "连接成功",
+    "title": "智谱 OCR 服务"
   }
 }

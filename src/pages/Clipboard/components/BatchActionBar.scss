@@ -1,0 +1,9 @@
+.clipboard-batch-surface {
+  --uno: bg-ant-elevated;
+
+  @supports (backdrop-filter: blur(4px)) and (background-color: color-mix(in srgb, currentColor, transparent)) {
+    @media (prefers-reduced-transparency: no-preference) {
+      --uno: bg-ant-elevated/94 backdrop-blur-sm;
+    }
+  }
+}

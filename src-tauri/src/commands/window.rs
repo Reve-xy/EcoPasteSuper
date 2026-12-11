@@ -114,13 +114,40 @@ pub async fn set_clipboard_window_editing(app: AppHandle, editing: bool) -> Resu
     window::set_clipboard_window_editing(&app, editing)
 }
 
+/// 前端进入或退出多选模式时同步。键盘钩子据此决定 Ctrl+A 是交给面板的全选，还是留给前台程序。
+#[tauri::command]
+pub async fn set_clipboard_window_batch_mode(active: bool) {
+    #[cfg(target_os = "windows")]
+    crate::keyboard::set_batch_mode(active);
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = active;
+}
+
+/// Windows 面板同步卡片文字选区，决定普通 Ctrl+V 是否仍由前台应用处理。
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn set_clipboard_window_text_selection(webview: tauri::WebviewWindow, active: bool) {
+    if webview.label() == window::CLIPBOARD_WINDOW_LABEL {
+        crate::keyboard::set_text_selection(active);
+    }
+}
+
 #[tauri::command]
 pub async fn show_clipboard_preview(
     app: AppHandle,
     item_id: String,
     anchor: PreviewAnchorRect,
 ) -> Result<Option<ClipboardPreviewState>> {
-    window::preview::show_clipboard_preview(&app, item_id, anchor)
+    window::preview::show_clipboard_preview(&app, item_id, anchor).await
+}
+
+#[tauri::command]
+pub async fn clipboard_preview_rendered(
+    window: tauri::WebviewWindow,
+    request_id: u64,
+) -> Result<()> {
+    window::preview::show_rendered_preview(&window, request_id)
 }
 
 #[tauri::command]

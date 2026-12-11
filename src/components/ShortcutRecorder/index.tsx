@@ -31,6 +31,7 @@ interface ShortcutRecorderProps {
   className?: string;
   conflicts?: readonly ShortcutRecorderConflict[];
   disabled?: boolean;
+  labelledBy?: string;
   onChange?: (value: string) => void | Promise<void>;
   placeholder?: string;
   value?: string;
@@ -45,6 +46,7 @@ const ShortcutRecorder: FC<ShortcutRecorderProps> = (props) => {
     className,
     conflicts = [],
     disabled = false,
+    labelledBy,
     onChange,
     placeholder,
     value = "",
@@ -328,6 +330,7 @@ const ShortcutRecorder: FC<ShortcutRecorderProps> = (props) => {
         {displayValue}
       </span>
       <Input
+        aria-labelledby={labelledBy}
         className="absolute inset-0 w-full min-w-0"
         classNames={{
           input: "text-transparent caret-transparent",

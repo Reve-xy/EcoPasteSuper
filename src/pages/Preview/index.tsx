@@ -1,14 +1,17 @@
-import { useMount } from "ahooks";
+import { listen } from "@tauri-apps/api/event";
+import { useMount, useUnmount } from "ahooks";
 import { Spin } from "antd";
 import { motion } from "motion/react";
-import { type FC, useRef, useState } from "react";
+import { type FC, useLayoutEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
 import {
   type ClipboardPreviewState,
+  clipboardPreviewRendered,
   getClipboardPreviewState,
 } from "@/commands";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
+import { useAppReducedMotion } from "@/hooks/useAppReducedMotion";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
 import { cn } from "@/utils/cn";
@@ -64,7 +67,10 @@ const Preview: FC = () => {
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
   const panelMeasureRef = useRef<HTMLDivElement>(null);
+  const listenerGeneration = useRef(0);
+  const stopListening = useRef<(() => void) | undefined>(void 0);
   const { clipboard } = useSnapshot(settingsState);
+  const reduceMotion = useAppReducedMotion();
   const redactSecrets = clipboard.sensitive.redactSecrets;
   const renderState = usePreviewRenderState(previewState);
   const { loadingItemId, payload } = usePreviewPayload(
@@ -73,7 +79,7 @@ const Preview: FC = () => {
   );
   const measuredPanelSize = useMeasuredPanelSize(panelMeasureRef);
   const active = previewState !== null;
-  const visibleState = previewState ?? renderState;
+  const visibleState = previewState ?? (reduceMotion ? null : renderState);
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
     : measuredPanelSize;
@@ -95,20 +101,40 @@ const Preview: FC = () => {
   );
 
   useMount(async () => {
+    const generation = ++listenerGeneration.current;
+    let receivedEvent = false;
     try {
+      const stop = await listen<ClipboardPreviewState | null>(
+        TAURI_EVENT.PREVIEW_UPDATED,
+        (event) => {
+          if (listenerGeneration.current !== generation) return;
+          receivedEvent = true;
+          setPreviewState(event.payload);
+        },
+      );
+      if (listenerGeneration.current !== generation) {
+        stop();
+        return;
+      }
+      stopListening.current = stop;
       const state = await getClipboardPreviewState();
-      setPreviewState(state);
+      if (!receivedEvent && listenerGeneration.current === generation) {
+        setPreviewState(state);
+      }
     } catch (error) {
       log.error("load preview state failed", error);
     }
   });
 
-  useTauriListen<ClipboardPreviewState | null>(
-    TAURI_EVENT.PREVIEW_UPDATED,
-    (event) => {
-      setPreviewState(event.payload);
-    },
-  );
+  useUnmount(() => {
+    listenerGeneration.current++;
+    stopListening.current?.();
+  });
+
+  const requestId = previewState?.requestId;
+  useLayoutEffect(() => {
+    if (requestId) void clipboardPreviewRendered(requestId);
+  }, [requestId]);
 
   const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
     if (event.payload.label !== WINDOW_LABEL.PREVIEW) return;
@@ -132,84 +158,99 @@ const Preview: FC = () => {
   const payloadKey = payload ? cacheKey(payload, redactSecrets) : "empty";
   const { layout } = visibleState;
   const svgStyle = rectStyle(layout.overlayRect);
+  const panelTransition = reduceMotion
+    ? { duration: 0 }
+    : PREVIEW_PANEL_TRANSITION;
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-transparent">
-      <motion.svg
-        animate={active ? "open" : "closed"}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-10 overflow-visible"
-        initial="closed"
-        role="presentation"
-        style={svgStyle}
-        transition={PREVIEW_PANEL_TRANSITION}
-        variants={PREVIEW_CONNECTOR_VARIANTS}
-        viewBox={`0 0 ${layout.overlayRect.width} ${layout.overlayRect.height}`}
-      >
-        <motion.path
-          className="stroke-ant-primary"
-          d={motionLayout.path}
-          fill="none"
-          strokeLinecap="round"
-          strokeWidth="2"
-        />
-        <motion.circle
-          className="fill-ant-container stroke-ant-primary"
-          cx={motionLayout.sourceDotX}
-          cy={motionLayout.sourceDotY}
-          r="4"
-          strokeWidth="2.5"
-        />
-        <motion.circle
-          className="fill-ant-container stroke-ant-primary"
-          cx={motionLayout.targetDotX}
-          cy={motionLayout.targetDotY}
-          r="4"
-          strokeWidth="2.5"
-        />
-      </motion.svg>
-
       <div
-        aria-hidden="true"
-        className="pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit min-w-72 max-w-120 flex-col overflow-visible rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
-        ref={panelMeasureRef}
-        style={panelMeasureStyle}
+        className="absolute overflow-hidden bg-transparent"
+        style={{
+          ...svgStyle,
+          left: -layout.viewportRect.left,
+          top: -layout.viewportRect.top,
+        }}
       >
-        <PreviewHeader payload={payload} />
+        <motion.svg
+          animate={active ? "open" : "closed"}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 overflow-visible"
+          initial="closed"
+          role="presentation"
+          style={svgStyle}
+          transition={panelTransition}
+          variants={PREVIEW_CONNECTOR_VARIANTS}
+          viewBox={`0 0 ${layout.overlayRect.width} ${layout.overlayRect.height}`}
+        >
+          <motion.path
+            className="stroke-ant-primary"
+            d={motionLayout.path}
+            fill="none"
+            strokeLinecap="round"
+            strokeWidth="2"
+          />
+          <motion.circle
+            className="fill-ant-container stroke-ant-primary"
+            cx={motionLayout.sourceDotX}
+            cy={motionLayout.sourceDotY}
+            r="4"
+            strokeWidth="2.5"
+          />
+          <motion.circle
+            className="fill-ant-container stroke-ant-primary"
+            cx={motionLayout.targetDotX}
+            cy={motionLayout.targetDotY}
+            r="4"
+            strokeWidth="2.5"
+          />
+        </motion.svg>
 
-        {shouldRenderMeasuredContent(payload) && (
-          <div className="min-h-0">
-            <PreviewContent payload={payload} />
-          </div>
-        )}
-      </div>
-
-      <motion.div
-        animate={active ? "open" : "closed"}
-        className="absolute z-5 flex max-h-120 min-w-72 max-w-120 flex-col overflow-hidden rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
-        initial="closed"
-        style={motionLayout.panelStyle}
-        transition={PREVIEW_PANEL_TRANSITION}
-        variants={PREVIEW_PANEL_VARIANTS}
-      >
-        <PreviewContentTransition contentKey={payloadKey}>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit min-w-72 max-w-120 flex-col overflow-visible rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
+          ref={panelMeasureRef}
+          style={panelMeasureStyle}
+        >
           <PreviewHeader payload={payload} />
 
-          <div
-            className={cn("min-h-0 flex-1 overflow-hidden transition-opacity", {
-              "opacity-60": isLoading && payload !== null,
-            })}
-          >
-            <PreviewContent payload={payload} />
-          </div>
-        </PreviewContentTransition>
+          {shouldRenderMeasuredContent(payload) && (
+            <div className="min-h-0">
+              <PreviewContent payload={payload} />
+            </div>
+          )}
+        </div>
 
-        {isLoading && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-ant-mask/10">
-            <Spin size="small" />
-          </div>
-        )}
-      </motion.div>
+        <motion.div
+          animate={active ? "open" : "closed"}
+          className="absolute z-5 flex max-h-120 min-w-72 max-w-120 flex-col overflow-hidden rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
+          initial="closed"
+          style={motionLayout.panelStyle}
+          transition={panelTransition}
+          variants={PREVIEW_PANEL_VARIANTS}
+        >
+          <PreviewContentTransition contentKey={payloadKey}>
+            <PreviewHeader payload={payload} />
+
+            <div
+              className={cn(
+                "min-h-0 flex-1 overflow-hidden transition-opacity",
+                {
+                  "opacity-60": isLoading && payload !== null,
+                },
+              )}
+            >
+              <PreviewContent payload={payload} />
+            </div>
+          </PreviewContentTransition>
+
+          {isLoading && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-ant-mask/10">
+              <Spin size="small" />
+            </div>
+          )}
+        </motion.div>
+      </div>
     </div>
   );
 };

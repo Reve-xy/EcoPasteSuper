@@ -2,6 +2,7 @@ use std::{sync::Mutex, time::Duration};
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
+use reqwest::header::{HeaderValue, ACCEPT, AUTHORIZATION};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update as TauriUpdate, UpdaterExt};
 use url::Url;
@@ -9,13 +10,13 @@ use url::Url;
 use crate::core::{AppError, Result};
 use crate::settings::{SettingsStore, Update as UpdateSettings, UpdateFrequency};
 
+mod github;
+
 const UPDATE_PROGRESS_EVENT: &str = "update://progress";
 const STABLE_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_ENDPOINT";
 const BETA_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_BETA_ENDPOINT";
 const NIGHTLY_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_NIGHTLY_ENDPOINT";
-const DEFAULT_STABLE_ENDPOINT: &str = "https://releases.ecopaste.cn/update?channel=stable";
-const DEFAULT_BETA_ENDPOINT: &str = "https://releases.ecopaste.cn/update?channel=beta";
-const DEFAULT_NIGHTLY_ENDPOINT: &str = "https://releases.ecopaste.cn/update?channel=nightly";
+const UPDATE_MANIFEST_ASSET: &str = "latest.json";
 const AUTO_CHECK_INITIAL_DELAY_SECONDS: u64 = 8;
 const AUTO_CHECK_SETTINGS_REFRESH_SECONDS: u64 = 60 * 60;
 const AUTO_CHECK_FAILURE_RETRY_SECONDS: u64 = 60 * 60;
@@ -28,6 +29,7 @@ struct PendingUpdate {
     update: TauriUpdate,
     metadata: UpdateMetadata,
     bytes: Option<Vec<u8>>,
+    private_github: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -147,6 +149,42 @@ impl UpdateState {
 
 pub fn init(app: &AppHandle) {
     app.manage(UpdateState::new());
+    warn_if_public_key_missing(app);
+}
+
+/// 开发时允许临时覆盖验签公钥，安装版始终信任构建配置中的发布公钥。
+pub fn public_key_override() -> Option<String> {
+    if !cfg!(dev) {
+        return None;
+    }
+
+    let pubkey = std::env::var("TAURI_UPDATER_PUBLIC_KEY")
+        .or_else(|_| std::env::var("TAURI_SIGNING_PUBLIC_KEY"))
+        .ok()?;
+
+    (!pubkey.trim().is_empty()).then_some(pubkey)
+}
+
+/// 检查安装包是否内置发布公钥，缺失时记录验签失败的原因。
+fn warn_if_public_key_missing(app: &AppHandle) {
+    if public_key_override().is_some() {
+        return;
+    }
+
+    let configured = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|pubkey| !pubkey.trim().is_empty());
+
+    if !configured {
+        log::warn!(
+            "updater public key is not configured: set plugins.updater.pubkey in tauri.conf.json, otherwise downloaded updates fail signature verification"
+        );
+    }
 }
 
 pub async fn status(app: &AppHandle) -> AppUpdateStatus {
@@ -160,24 +198,15 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
     }
 
     let settings = app.state::<SettingsStore>().snapshot();
-    let endpoints = update_endpoints(
+    let found = find_update(
+        app,
         settings.update.include_beta,
         settings.update.include_nightly,
-    )?;
-    let updater = app
-        .updater_builder()
-        .endpoints(endpoints)
-        .context("failed to configure update endpoints")?
-        .build()
-        .context("failed to build updater")?;
-
-    let found = updater
-        .check()
-        .await
-        .context("failed to check for updates")?;
+    )
+    .await?;
     let state = app.state::<UpdateState>();
 
-    if let Some(update) = found {
+    if let Some((update, private_github)) = found {
         let metadata = metadata_from_update(&update);
         let skipped = settings
             .update
@@ -192,6 +221,7 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
                 update,
                 metadata,
                 bytes: None,
+                private_github,
             }));
         }
     } else {
@@ -204,7 +234,7 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
 }
 
 pub async fn download(app: &AppHandle, version: String) -> Result<UpdateMetadata> {
-    let update = {
+    let (mut update, private_github) = {
         let state = app.state::<UpdateState>();
         state.with_current(|current| {
             let pending = current
@@ -217,9 +247,16 @@ pub async fn download(app: &AppHandle, version: String) -> Result<UpdateMetadata
                 )));
             }
 
-            Ok(pending.update.clone())
+            Ok((pending.update.clone(), pending.private_github))
         })?
     };
+
+    if private_github {
+        let authorization = github::authorization(app)
+            .await?
+            .ok_or(AppError::GitHubUpdateAccess)?;
+        update.headers.insert(AUTHORIZATION, authorization);
+    }
 
     let mut downloaded = 0_u64;
     let app_handle = app.clone();
@@ -238,7 +275,12 @@ pub async fn download(app: &AppHandle, version: String) -> Result<UpdateMetadata
 }
 
 pub fn install(app: &AppHandle, version: String) -> Result<()> {
-    app.state::<UpdateState>().install_downloaded(&version)
+    log::info!("installing downloaded update {version}");
+    app.state::<UpdateState>().install_downloaded(&version)?;
+    log::info!("update {version} installed, requesting app restart");
+    app.request_restart();
+
+    Ok(())
 }
 
 pub fn skip(app: &AppHandle, version: String) -> Result<AppUpdateStatus> {
@@ -303,40 +345,278 @@ fn metadata_from_update(update: &TauriUpdate) -> UpdateMetadata {
     }
 }
 
-fn update_endpoints(include_beta: bool, include_nightly: bool) -> Result<Vec<Url>> {
-    let stable_endpoint =
-        std::env::var(STABLE_ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_STABLE_ENDPOINT.to_owned());
-    let beta_endpoint =
-        std::env::var(BETA_ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_BETA_ENDPOINT.to_owned());
-    let nightly_endpoint =
-        std::env::var(NIGHTLY_ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_NIGHTLY_ENDPOINT.to_owned());
+/// Reports whether GitHub authentication is configured without exposing its token.
+pub async fn has_github_token(app: &AppHandle) -> Result<bool> {
+    Ok(github::authorization(app).await?.is_some())
+}
 
-    update_endpoints_from_values(
+/// Changes the credential and clears release metadata from the previous session.
+pub async fn save_github_token(app: &AppHandle, token: Option<String>) -> Result<()> {
+    github::save_token(app, token).await?;
+    app.state::<UpdateState>().set_update(None);
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateEndpoint {
+    Anonymous(Url),
+    Authenticated(GitHubManifest),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitHubManifest {
+    url: Url,
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+impl GitHubManifest {
+    /// Restricts authenticated downloads to assets listed for this GitHub release.
+    fn installer_url(&self, proposed: &Url) -> Option<Url> {
+        self.assets.iter().find_map(|asset| {
+            let url = github::asset_url(asset.id?);
+            (proposed == &url || proposed.as_str() == asset.browser_download_url).then_some(url)
+        })
+    }
+}
+
+async fn find_update(
+    app: &AppHandle,
+    include_beta: bool,
+    include_nightly: bool,
+) -> Result<Option<(TauriUpdate, bool)>> {
+    let stable_override = read_endpoint_override(STABLE_ENDPOINT_ENV);
+    let beta_override = read_endpoint_override(BETA_ENDPOINT_ENV);
+    let nightly_override = read_endpoint_override(NIGHTLY_ENDPOINT_ENV);
+
+    let needs_stable = stable_override.is_none();
+    let needs_beta = include_beta && beta_override.is_none();
+    let needs_nightly = include_nightly && nightly_override.is_none();
+    let needs_github = needs_stable || needs_beta || needs_nightly;
+    let authorization = if needs_github {
+        github::authorization(app).await?
+    } else {
+        None
+    };
+    let manifests = if needs_github {
+        fetch_github_update_manifests(
+            needs_stable,
+            needs_beta,
+            needs_nightly,
+            authorization.as_ref(),
+        )
+        .await?
+    } else {
+        UpdateManifests::default()
+    };
+
+    let endpoints = resolve_update_endpoints([
+        (include_nightly, nightly_override, manifests.nightly),
+        (include_beta, beta_override, manifests.beta),
+        (true, stable_override, manifests.stable),
+    ])?;
+    let mut last_error = None;
+    for source in endpoints {
+        match check_endpoint(app, source, authorization.as_ref()).await {
+            Ok(update) => return Ok(update),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    last_error.map_or(Ok(None), Err)
+}
+
+/// Keeps authenticated GitHub requests separate from custom and public endpoints.
+async fn check_endpoint(
+    app: &AppHandle,
+    source: UpdateEndpoint,
+    authorization: Option<&HeaderValue>,
+) -> Result<Option<(TauriUpdate, bool)>> {
+    let mut builder = app.updater_builder();
+    let (endpoint, github_manifest) = match source {
+        UpdateEndpoint::Anonymous(endpoint) => (endpoint, None),
+        UpdateEndpoint::Authenticated(manifest) => {
+            let authorization = authorization.ok_or(AppError::GitHubUpdateAccess)?;
+            builder = builder
+                .header(AUTHORIZATION, authorization.clone())
+                .context("invalid GitHub updater authorization header")?
+                .header(ACCEPT, github::ASSET_ACCEPT)
+                .context("invalid GitHub updater download header")?
+                .configure_client(|client| client.redirect(github::asset_redirects()));
+            (manifest.url.clone(), Some(manifest))
+        }
+    };
+    let updater = builder
+        .endpoints(vec![endpoint])
+        .context("failed to configure update endpoint")?
+        .build()
+        .context("failed to build updater")?;
+
+    let Some(mut update) = updater
+        .check()
+        .await
+        .context("failed to check for updates")?
+    else {
+        return Ok(None);
+    };
+    let authenticated = github_manifest.is_some();
+    if let Some(manifest) = github_manifest {
+        update.download_url = manifest
+            .installer_url(&update.download_url)
+            .context("update package is not an asset of the selected GitHub release")?;
+        update.headers.remove(AUTHORIZATION);
+    }
+
+    Ok(Some((update, authenticated)))
+}
+
+/// Preserves channel priority while allowing an explicit endpoint to override a release asset.
+fn resolve_update_endpoints(
+    channels: [(bool, Option<String>, Option<UpdateEndpoint>); 3],
+) -> Result<Vec<UpdateEndpoint>> {
+    let mut endpoints = Vec::new();
+    for (enabled, override_url, manifest) in channels {
+        if !enabled {
+            continue;
+        }
+        if let Some(url) = override_url {
+            endpoints.push(UpdateEndpoint::Anonymous(parse_endpoint(&url)?));
+        } else if let Some(url) = manifest {
+            endpoints.push(url);
+        }
+    }
+
+    Ok(endpoints)
+}
+
+fn read_endpoint_override(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+#[derive(Default)]
+struct UpdateManifests {
+    stable: Option<UpdateEndpoint>,
+    beta: Option<UpdateEndpoint>,
+    nightly: Option<UpdateEndpoint>,
+}
+
+#[derive(serde::Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+struct GitHubReleaseAsset {
+    id: Option<u64>,
+    name: String,
+    browser_download_url: String,
+}
+
+/// Queries published GitHub releases for the channels without an endpoint override.
+async fn fetch_github_update_manifests(
+    include_stable: bool,
+    include_beta: bool,
+    include_nightly: bool,
+    authorization: Option<&HeaderValue>,
+) -> Result<UpdateManifests> {
+    let releases = github::releases(authorization, 50)
+        .await?
+        .json::<Vec<GitHubRelease>>()
+        .await
+        .context("failed to read GitHub releases")?;
+
+    select_update_manifests(
+        releases,
+        include_stable,
         include_beta,
         include_nightly,
-        &stable_endpoint,
-        &beta_endpoint,
-        &nightly_endpoint,
+        authorization.is_some(),
     )
 }
 
-fn update_endpoints_from_values(
+/// Selects the newest release with an updater asset for each requested channel.
+fn select_update_manifests(
+    mut releases: Vec<GitHubRelease>,
+    include_stable: bool,
     include_beta: bool,
     include_nightly: bool,
-    stable_endpoint: &str,
-    beta_endpoint: &str,
-    nightly_endpoint: &str,
-) -> Result<Vec<Url>> {
-    let mut endpoints = Vec::new();
-    if include_nightly {
-        endpoints.push(parse_endpoint(nightly_endpoint)?);
-    }
-    if include_beta {
-        endpoints.push(parse_endpoint(beta_endpoint)?);
-    }
-    endpoints.push(parse_endpoint(stable_endpoint)?);
+    authenticated: bool,
+) -> Result<UpdateManifests> {
+    releases.sort_by(|left, right| release_timestamp(right).cmp(release_timestamp(left)));
 
-    Ok(endpoints)
+    let mut manifests = UpdateManifests::default();
+    for release in releases.iter().filter(|release| !release.draft) {
+        let destination = match release_channel(release) {
+            ReleaseChannel::Stable if include_stable && manifests.stable.is_none() => {
+                Some(&mut manifests.stable)
+            }
+            ReleaseChannel::Beta if include_beta && manifests.beta.is_none() => {
+                Some(&mut manifests.beta)
+            }
+            ReleaseChannel::Nightly if include_nightly && manifests.nightly.is_none() => {
+                Some(&mut manifests.nightly)
+            }
+            _ => None,
+        };
+        let Some(destination) = destination else {
+            continue;
+        };
+
+        if let Some(manifest) = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == UPDATE_MANIFEST_ASSET)
+        {
+            *destination = Some(if authenticated {
+                let id = manifest.id.context("GitHub manifest has no asset ID")?;
+                UpdateEndpoint::Authenticated(GitHubManifest {
+                    url: github::asset_url(id),
+                    assets: release.assets.clone(),
+                })
+            } else {
+                UpdateEndpoint::Anonymous(parse_endpoint(&manifest.browser_download_url)?)
+            });
+        }
+    }
+
+    Ok(manifests)
+}
+
+enum ReleaseChannel {
+    Stable,
+    Beta,
+    Nightly,
+}
+
+fn release_channel(release: &GitHubRelease) -> ReleaseChannel {
+    let tag = release.tag_name.to_ascii_lowercase();
+    if tag.contains("-nightly") {
+        return ReleaseChannel::Nightly;
+    }
+    if release.prerelease {
+        return ReleaseChannel::Beta;
+    }
+
+    ReleaseChannel::Stable
+}
+
+fn release_timestamp(release: &GitHubRelease) -> &str {
+    release
+        .published_at
+        .as_deref()
+        .or(release.created_at.as_deref())
+        .unwrap_or("")
 }
 
 fn parse_endpoint(endpoint: &str) -> Result<Url> {
@@ -493,24 +773,137 @@ mod tests {
         );
     }
 
+    fn public_endpoint(url: &str) -> UpdateEndpoint {
+        UpdateEndpoint::Anonymous(parse_endpoint(url).unwrap())
+    }
+
+    #[test]
+    fn private_release_uses_asset_ids_for_manifest_and_installer() {
+        let release = serde_json::from_value(serde_json::json!([{
+            "tag_name": "v1.3.0",
+            "assets": [
+                { "id": 15, "name": "latest.json", "browser_download_url": "https://github.com/example/repo/releases/download/v1.3.0/latest.json" },
+                { "id": 21, "name": "installer.exe", "browser_download_url": "https://github.com/example/repo/releases/download/v1.3.0/installer.exe" }
+            ]
+        }]))
+        .unwrap();
+        let choices = select_update_manifests(release, true, false, false, true).unwrap();
+        let Some(UpdateEndpoint::Authenticated(manifest)) = choices.stable else {
+            panic!("expected authenticated asset");
+        };
+        assert_eq!(manifest.url, github::asset_url(15));
+        assert_eq!(
+            manifest.installer_url(&github::asset_url(21)),
+            Some(github::asset_url(21))
+        );
+        let browser_url = parse_endpoint(
+            "https://github.com/example/repo/releases/download/v1.3.0/installer.exe",
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.installer_url(&browser_url),
+            Some(github::asset_url(21))
+        );
+        assert_eq!(manifest.installer_url(&github::asset_url(99)), None);
+        let third_party = parse_endpoint("https://example.com/installer.exe").unwrap();
+        assert_eq!(manifest.installer_url(&third_party), None);
+    }
+
     #[test]
     fn update_endpoints_include_enabled_channels_before_stable() {
-        let endpoints = update_endpoints_from_values(
-            true,
-            true,
-            "https://example.com/update?channel=stable",
-            "https://example.com/update?channel=beta",
-            "https://example.com/update?channel=nightly",
-        )
+        let endpoints = resolve_update_endpoints([
+            (
+                true,
+                Some("https://example.com/update?channel=nightly".into()),
+                None,
+            ),
+            (
+                true,
+                Some("https://example.com/update?channel=beta".into()),
+                Some(public_endpoint("https://example.com/unused-beta-manifest")),
+            ),
+            (
+                true,
+                None,
+                Some(public_endpoint("https://example.com/update?channel=stable")),
+            ),
+        ])
         .unwrap();
 
         assert_eq!(
-            endpoints.iter().map(Url::as_str).collect::<Vec<_>>(),
+            endpoints,
             [
-                "https://example.com/update?channel=nightly",
-                "https://example.com/update?channel=beta",
-                "https://example.com/update?channel=stable",
+                public_endpoint("https://example.com/update?channel=nightly"),
+                public_endpoint("https://example.com/update?channel=beta"),
+                public_endpoint("https://example.com/update?channel=stable"),
             ]
         );
+    }
+
+    #[test]
+    fn github_manifests_use_published_release_assets_in_the_requested_channels() {
+        let releases = serde_json::from_value(serde_json::json!([
+            {
+                "tag_name": "v1.5.0",
+                "published_at": "2026-11-26T00:00:00Z",
+                "assets": [{"name": "EcoPasteSuper.msi", "browser_download_url": "https://example.com/installer"}]
+            },
+            {
+                "tag_name": "v1.2.0",
+                "published_at": "2026-11-20T00:00:00Z",
+                "assets": [{"name": "latest.json", "browser_download_url": "https://example.com/old-stable"}]
+            },
+            {
+                "tag_name": "v1.3.0",
+                "published_at": "2026-11-21T00:00:00Z",
+                "assets": [{"name": "latest.json", "browser_download_url": "https://example.com/stable"}]
+            },
+            {
+                "tag_name": "v1.6.0",
+                "draft": true,
+                "created_at": "2026-11-26T12:00:00Z",
+                "assets": [{"name": "latest.json", "browser_download_url": "https://example.com/draft"}]
+            },
+            {
+                "tag_name": "v1.5.0-beta.1",
+                "prerelease": true,
+                "published_at": "2026-11-25T00:00:00Z",
+                "assets": [{"name": "latest.json", "browser_download_url": "https://example.com/beta"}]
+            },
+            {
+                "tag_name": "v1.5.0-nightly.1",
+                "prerelease": true,
+                "published_at": "2026-11-25T12:00:00Z",
+                "assets": [{"name": "latest.json", "browser_download_url": "https://example.com/nightly"}]
+            }
+        ]))
+        .unwrap();
+
+        let manifests = select_update_manifests(releases, true, true, true, false).unwrap();
+        assert_eq!(
+            manifests.stable,
+            Some(public_endpoint("https://example.com/stable"))
+        );
+        assert_eq!(
+            manifests.beta,
+            Some(public_endpoint("https://example.com/beta"))
+        );
+        assert_eq!(
+            manifests.nightly,
+            Some(public_endpoint("https://example.com/nightly"))
+        );
+    }
+
+    #[test]
+    fn empty_github_release_list_has_no_update() {
+        let manifests = select_update_manifests(Vec::new(), true, true, true, false).unwrap();
+        let endpoints = resolve_update_endpoints([
+            (true, None, manifests.nightly),
+            (true, None, manifests.beta),
+            (true, None, manifests.stable),
+        ])
+        .unwrap();
+
+        assert!(endpoints.is_empty());
     }
 }

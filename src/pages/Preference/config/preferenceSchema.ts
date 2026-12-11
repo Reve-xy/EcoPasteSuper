@@ -6,7 +6,7 @@ import {
   WINDOW_OPEN_RANGE_OPTIONS,
 } from "@/constants/windowOpenSelection";
 import type { Settings } from "@/types/settings";
-import { isMac, isWin } from "@/utils/is";
+import { isLinux, isMac, isWin } from "@/utils/is";
 import type { PreferenceSetting, PreferenceTab } from "../types/preferences";
 
 const CLICK_ACTION_OPTIONS = [
@@ -81,8 +81,47 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.capture.files;
             },
           },
+          ...(!isLinux
+            ? [
+                {
+                  control: {
+                    options: [{ value: "off" }, { value: "system" }],
+                    type: "segmented",
+                  },
+                  id: "capture.ocr",
+                  keywords: [
+                    "ocr",
+                    "image",
+                    "text",
+                    "recognize",
+                    "system",
+                    "local",
+                  ],
+                  path: ["clipboard", "capture", "ocrProvider"],
+                  value: (settings) => {
+                    return settings.clipboard.capture.ocrProvider === "off"
+                      ? "off"
+                      : "system";
+                  },
+                } satisfies PreferenceSetting,
+              ]
+            : []),
           {
-            control: { min: 0, suffixKey: "mb", type: "number" },
+            control: { type: "switch" },
+            id: "capture.statsCollect",
+            keywords: ["statistics", "usage", "collect", "metrics"],
+            path: ["clipboard", "stats", "enabled"],
+            value: (settings) => {
+              return settings.clipboard.stats.enabled;
+            },
+          },
+          {
+            control: {
+              max: 4294967295,
+              min: 0,
+              suffixKey: "mb",
+              type: "number",
+            },
             id: "capture.maxTextMb",
             keywords: ["text", "size", "limit", "mb"],
             path: ["clipboard", "capture", "maxTextMb"],
@@ -91,12 +130,46 @@ export const preferenceTabs: PreferenceTab[] = [
             },
           },
           {
-            control: { min: 0, suffixKey: "mb", type: "number" },
+            control: {
+              max: 4294967295,
+              min: 0,
+              suffixKey: "mb",
+              type: "number",
+            },
             id: "capture.maxImageMb",
             keywords: ["image", "picture", "size", "limit", "mb"],
             path: ["clipboard", "capture", "maxImageMb"],
             value: (settings) => {
               return settings.clipboard.capture.maxImageMb;
+            },
+          },
+          {
+            control: {
+              max: 4294967295,
+              min: 0,
+              suffixKey: "mb",
+              type: "number",
+            },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.capture.files;
+            },
+            id: "capture.maxFileMb",
+            keywords: ["file", "size", "limit", "mb"],
+            path: ["clipboard", "capture", "maxFileMb"],
+            value: (settings) => {
+              return settings.clipboard.capture.maxFileMb;
+            },
+          },
+          {
+            control: { type: "textarea" },
+            disabledWhen: (settings) => {
+              return !settings.clipboard.capture.files;
+            },
+            id: "capture.excludedFileExtensions",
+            keywords: ["file", "extension", "suffix", "ignore", "exclude"],
+            path: ["clipboard", "capture", "excludedFileExtensions"],
+            value: (settings) => {
+              return settings.clipboard.capture.excludedFileExtensions;
             },
           },
           {
@@ -320,6 +393,15 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: { type: "switch" },
+            id: "reuse.favoriteManualSort",
+            keywords: ["favorite", "drag", "sort", "order", "manual"],
+            path: ["clipboard", "content", "favoriteManualSort"],
+            value: (settings) => {
+              return settings.clipboard.content.favoriteManualSort;
+            },
+          },
+          {
+            control: { type: "switch" },
             id: "copy.updateOnReuse",
             keywords: ["copy", "paste", "reuse", "sort", "frequency"],
             path: ["clipboard", "content", "updateOnReuse"],
@@ -355,6 +437,15 @@ export const preferenceTabs: PreferenceTab[] = [
                 order: settings.clipboard.content.itemActionOrder,
                 selected: settings.clipboard.content.itemActions,
               };
+            },
+          },
+          {
+            control: { type: "directory" },
+            id: "actions.imageSaveDirectory",
+            keywords: ["image", "save", "export", "folder", "download"],
+            path: ["clipboard", "content", "imageSaveDirectory"],
+            value: (settings) => {
+              return settings.clipboard.content.imageSaveDirectory;
             },
           },
           {
@@ -556,12 +647,47 @@ export const preferenceTabs: PreferenceTab[] = [
             },
           },
           {
+            control: { type: "switch" },
+            id: "appearance.reduceMotion",
+            keywords: ["reduce", "motion", "animation", "accessibility"],
+            path: ["appearance", "reduceMotion"],
+            value: (settings) => {
+              return settings.appearance.reduceMotion;
+            },
+          },
+          {
             control: { max: 5, min: 1, suffixKey: "lines", type: "number" },
             id: "appearance.textMaxLines",
             keywords: ["density", "text", "line", "compact"],
             path: ["clipboard", "display", "textMaxLines"],
             value: (settings) => {
               return settings.clipboard.display.textMaxLines;
+            },
+          },
+          {
+            control: {
+              options: [
+                { value: "classic" },
+                { value: "sideNav" },
+                { value: "right" },
+                { value: "bottom" },
+              ],
+              type: "segmented",
+            },
+            id: "appearance.layout",
+            keywords: ["layout", "group", "position", "sidebar"],
+            path: ["clipboard", "display", "layout"],
+            value: (settings) => {
+              return settings.clipboard.display.layout;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "appearance.codeHighlight",
+            keywords: ["code", "syntax", "highlight", "shiki"],
+            path: ["clipboard", "display", "codeHighlight"],
+            value: (settings) => {
+              return settings.clipboard.display.codeHighlight;
             },
           },
           {
@@ -655,6 +781,11 @@ export const preferenceTabs: PreferenceTab[] = [
             id: "control.reopenOnboarding",
             keywords: ["onboarding", "guide", "welcome", "help"],
           },
+          {
+            control: { type: "action" },
+            id: "control.demoMask",
+            keywords: ["demo", "mask", "privacy", "screen", "share"],
+          },
         ],
       },
       ...(isMac || isWin
@@ -741,6 +872,24 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.shortcuts.openPreference;
             },
           },
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.pastePlain",
+            keywords: ["shortcut", "hotkey", "paste", "plain text", "path"],
+            path: ["shortcuts", "pastePlain"],
+            value: (settings) => {
+              return settings.shortcuts.pastePlain;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "shortcuts.showHints",
+            keywords: ["shortcut", "hint", "badge", "overlay", "modifier"],
+            path: ["shortcuts", "showHints"],
+            value: (settings) => {
+              return settings.shortcuts.showHints;
+            },
+          },
           ...(isWin
             ? [
                 {
@@ -765,6 +914,88 @@ export const preferenceTabs: PreferenceTab[] = [
     ],
   },
   {
+    icon: "i-lucide:refresh-cw",
+    id: "sync",
+    sections: [
+      {
+        id: "cloudSync",
+        settings: [
+          {
+            control: { type: "action" },
+            id: "backup.s3Cloud",
+            keywords: [
+              "s3",
+              "webdav",
+              "cloud",
+              "backup",
+              "sync",
+              "r2",
+              "oss",
+              "minio",
+              "password",
+              "prefix",
+              "加密",
+              "同步目录",
+            ],
+          },
+          {
+            control: { type: "status" },
+            id: "cloudSync.scope",
+            keywords: [
+              "range",
+              "favorites",
+              "categories",
+              "files",
+              "收藏",
+              "类别",
+              "仅文件",
+            ],
+          },
+          {
+            control: { type: "status" },
+            id: "cloudSync.tasks",
+            keywords: [
+              "backup",
+              "cron",
+              "schedule",
+              "快照",
+              "定时",
+              "偏好",
+              "书签",
+            ],
+          },
+        ],
+      },
+      {
+        id: "deviceTransfer",
+        settings: [
+          {
+            control: { type: "status" },
+            id: "deviceTransfer.receive",
+            keywords: ["lan", "address", "token"],
+          },
+          {
+            control: { type: "status" },
+            id: "deviceTransfer.peers",
+            keywords: ["device", "peer", "直传"],
+          },
+          {
+            control: { type: "status" },
+            id: "deviceTransfer.rules",
+            keywords: [
+              "favorites",
+              "category",
+              "files",
+              "收藏",
+              "类别",
+              "文件",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
     icon: "i-lucide:database",
     id: "data",
     sections: [
@@ -783,6 +1014,21 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: { type: "action" },
+            id: "localData.usageStats",
+            keywords: ["usage", "statistics", "trend", "source", "top"],
+          },
+          {
+            control: { type: "action" },
+            id: "localData.storageMaintenance",
+            keywords: ["maintenance", "vacuum", "breakdown", "storage"],
+          },
+          {
+            control: { type: "action" },
+            id: "localData.recycleBin",
+            keywords: ["recycle", "bin", "restore", "undo", "deleted"],
+          },
+          {
+            control: { type: "action" },
             id: "localData.cleanCache",
             keywords: ["cache", "clean", "storage"],
           },
@@ -791,6 +1037,11 @@ export const preferenceTabs: PreferenceTab[] = [
       {
         id: "backup",
         settings: [
+          {
+            control: { type: "action" },
+            id: "backup.cloudSnapshots",
+            keywords: ["cloud backup", "snapshot", "restore", "云端备份"],
+          },
           {
             control: { type: "action" },
             id: "backup.exportHistory",
@@ -806,6 +1057,15 @@ export const preferenceTabs: PreferenceTab[] = [
       {
         id: "diagnostics",
         settings: [
+          ...(isLinux
+            ? [
+                {
+                  control: { type: "action" as const },
+                  id: "diagnostics.gnomeWayland",
+                  keywords: ["gnome", "wayland", "linux", "extension", "扩展"],
+                },
+              ]
+            : []),
           {
             control: { type: "action" },
             id: "diagnostics.windowLifecycle",
@@ -815,6 +1075,32 @@ export const preferenceTabs: PreferenceTab[] = [
             control: { danger: true, type: "action" },
             id: "diagnostics.resetPreferences",
             keywords: ["reset", "preferences"],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    icon: "i-lucide:info",
+    id: "about",
+    sections: [
+      {
+        id: "about",
+        settings: [
+          {
+            control: { type: "action" },
+            id: "about.checkUpdates",
+            keywords: ["update", "version"],
+          },
+          {
+            control: { type: "action" },
+            id: "about.copyDiagnostics",
+            keywords: ["diagnostics", "system", "version", "architecture"],
+          },
+          {
+            control: { type: "action" },
+            id: "about.repository",
+            keywords: ["github", "source", "repository"],
           },
         ],
       },
@@ -867,32 +1153,6 @@ export const preferenceTabs: PreferenceTab[] = [
             value: (settings) => {
               return settings.update.includeNightly;
             },
-          },
-        ],
-      },
-    ],
-  },
-  {
-    icon: "i-lucide:info",
-    id: "about",
-    sections: [
-      {
-        id: "about",
-        settings: [
-          {
-            control: { type: "action" },
-            id: "about.checkUpdates",
-            keywords: ["update", "version"],
-          },
-          {
-            control: { type: "action" },
-            id: "about.github",
-            keywords: ["github", "source", "repository"],
-          },
-          {
-            control: { type: "sponsorQr" },
-            id: "about.sponsor",
-            keywords: ["sponsor", "donate", "support"],
           },
         ],
       },

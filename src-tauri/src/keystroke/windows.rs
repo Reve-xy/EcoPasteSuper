@@ -1,13 +1,43 @@
 use anyhow::anyhow;
 use std::mem::{size_of, zeroed};
+use std::time::Duration;
 use winapi::um::winuser::{
-    SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
+    GetAsyncKeyState, GetForegroundWindow, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
 use crate::core::error::Result;
 
 /// V 键的虚拟键码，winapi 未直接导出。
 const VK_V: u16 = 0x56;
+pub(crate) const PASTE_INPUT_MARKER: usize = 0x4550_5356;
+
+pub fn foreground_window() -> usize {
+    unsafe { GetForegroundWindow() as usize }
+}
+
+/// 等待物理修饰键释放，防止将注入的 Ctrl+V 变为 Ctrl+Shift+V 等组合键。
+/// 用户切换前台窗口或一直按住修饰键时，放弃本次粘贴。
+pub async fn wait_for_paste_modifiers(target: usize) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let modifiers = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
+
+    while target != 0 && foreground_window() == target {
+        let held = modifiers
+            .iter()
+            .any(|modifier| unsafe { GetAsyncKeyState(*modifier) < 0 });
+        if !held {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    false
+}
 
 /// 向系统事件队列投递一次 Ctrl+V，模拟「粘贴」。
 ///
@@ -27,7 +57,7 @@ pub fn simulate_paste() -> Result<()> {
             wScan: 0,
             dwFlags: 0,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: PASTE_INPUT_MARKER,
         };
     }
     // V 按下
@@ -38,7 +68,7 @@ pub fn simulate_paste() -> Result<()> {
             wScan: 0,
             dwFlags: 0,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: PASTE_INPUT_MARKER,
         };
     }
     // V 抬起
@@ -49,7 +79,7 @@ pub fn simulate_paste() -> Result<()> {
             wScan: 0,
             dwFlags: KEYEVENTF_KEYUP,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: PASTE_INPUT_MARKER,
         };
     }
     // Ctrl 抬起
@@ -60,7 +90,7 @@ pub fn simulate_paste() -> Result<()> {
             wScan: 0,
             dwFlags: KEYEVENTF_KEYUP,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: PASTE_INPUT_MARKER,
         };
     }
 

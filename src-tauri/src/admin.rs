@@ -18,7 +18,23 @@ use crate::core::{AppError, Result};
 #[cfg(target_os = "windows")]
 const ADMIN_RESTARTED_ARG: &str = "--ecopaste-admin-restarted";
 #[cfg(target_os = "windows")]
-const TASK_NAME: &str = "EcoPasteAdmin";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdminTask {
+    Manual,
+    Autostart,
+}
+
+#[cfg(target_os = "windows")]
+impl AdminTask {
+    const ALL: [Self; 2] = [Self::Manual, Self::Autostart];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "EcoPasteAdmin",
+            Self::Autostart => "EcoPasteSuperAdminAutostart",
+        }
+    }
+}
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
@@ -107,7 +123,7 @@ pub fn is_running_as_admin() -> bool {
 pub fn is_scheduled_task_ready() -> bool {
     #[cfg(target_os = "windows")]
     {
-        is_scheduled_task_exists() && is_scheduled_task_path_valid()
+        AdminTask::ALL.into_iter().all(is_scheduled_task_path_valid)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -119,16 +135,18 @@ pub fn is_scheduled_task_ready() -> bool {
 pub fn sync_scheduled_task(configured: bool) {
     #[cfg(target_os = "windows")]
     {
-        if configured && is_running_as_admin() {
-            if let Err(err) = create_scheduled_task() {
-                log::warn!("sync admin scheduled task failed: {err}");
-            }
+        if !is_running_as_admin() {
             return;
         }
 
-        if !configured && is_running_as_admin() {
-            if let Err(err) = delete_scheduled_task() {
-                log::warn!("delete admin scheduled task failed: {err}");
+        for task in AdminTask::ALL {
+            let result = if configured {
+                create_scheduled_task(task)
+            } else {
+                delete_scheduled_task(task)
+            };
+            if let Err(err) = result {
+                log::warn!("sync administrator task {} failed: {err}", task.name());
             }
         }
     }
@@ -174,9 +192,7 @@ pub fn handle_startup_auto_elevation() {
         }
 
         if is_running_as_admin() {
-            if let Err(err) = create_scheduled_task() {
-                log::warn!("startup admin scheduled task sync failed: {err}");
-            }
+            sync_scheduled_task(true);
             return;
         }
 
@@ -191,20 +207,7 @@ pub fn handle_startup_auto_elevation() {
 }
 
 #[cfg(target_os = "windows")]
-fn is_scheduled_task_exists() -> bool {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    matches!(output, Ok(output) if output.status.success())
-}
-
-#[cfg(target_os = "windows")]
-fn is_scheduled_task_path_valid() -> bool {
+fn is_scheduled_task_path_valid(task: AdminTask) -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -213,7 +216,7 @@ fn is_scheduled_task_path_valid() -> bool {
         Err(_) => return false,
     };
     let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"])
+        .args(["/Query", "/TN", task.name(), "/FO", "LIST", "/V"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -230,22 +233,27 @@ fn is_scheduled_task_path_valid() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn create_scheduled_task() -> Result<()> {
+fn create_scheduled_task(task: AdminTask) -> Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let exe = std::env::current_exe().context("failed to resolve current executable")?;
-    let action = scheduled_task_action(&exe);
-
-    let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let action = scheduled_task_action(&exe, task);
 
     let output = Command::new("schtasks")
         .args([
-            "/Create", "/TN", TASK_NAME, "/TR", &action, "/SC", "ONCE", "/ST", "00:00", "/RL",
-            "HIGHEST", "/F",
+            "/Create",
+            "/TN",
+            task.name(),
+            "/TR",
+            &action,
+            "/SC",
+            "ONCE",
+            "/ST",
+            "00:00",
+            "/RL",
+            "HIGHEST",
+            "/F",
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -262,12 +270,12 @@ fn create_scheduled_task() -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn delete_scheduled_task() -> Result<()> {
+fn delete_scheduled_task(task: AdminTask) -> Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .args(["/Delete", "/TN", task.name(), "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .context("failed to delete administrator launch task")?;
@@ -276,12 +284,12 @@ fn delete_scheduled_task() -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn run_via_scheduled_task() -> bool {
+fn run_via_scheduled_task(task: AdminTask) -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let output = Command::new("schtasks")
-        .args(["/Run", "/TN", TASK_NAME])
+        .args(["/Run", "/TN", task.name()])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -290,12 +298,11 @@ fn run_via_scheduled_task() -> bool {
 
 #[cfg(target_os = "windows")]
 fn try_launch_elevated_current_process() -> bool {
-    if can_use_scheduled_task_for_current_args()
-        && is_scheduled_task_exists()
-        && is_scheduled_task_path_valid()
-        && run_via_scheduled_task()
-    {
-        return true;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(task) = scheduled_task_for_args(&args) {
+        if is_scheduled_task_path_valid(task) && run_via_scheduled_task(task) {
+            return true;
+        }
     }
 
     try_launch_with_uac()
@@ -346,7 +353,7 @@ fn early_run_as_admin_enabled() -> Result<bool> {
     };
 
     let bootstrap = PathBuf::from(base)
-        .join("com.ayangweb.eco-paste")
+        .join("com.reve.ecp-paste-super")
         .join(env_dir());
     let data_dir = early_data_dir(&bootstrap)?;
     let settings_path = data_dir.join("config").join(SETTINGS_FILENAME);
@@ -382,19 +389,33 @@ fn early_data_dir(bootstrap: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn scheduled_task_action(exe: &Path) -> String {
-    format!(
+fn scheduled_task_action(exe: &Path, task: AdminTask) -> String {
+    let mut action = format!(
         "{} {}",
         windows_args::quote_arg(exe.to_string_lossy()),
         windows_args::quote_arg(ADMIN_RESTARTED_ARG)
-    )
+    );
+    if task == AdminTask::Autostart {
+        action.push(' ');
+        action.push_str(crate::autostart::AUTO_LAUNCH_ARG);
+    }
+    action
 }
 
+/// 固定任务仅接受内部启动标记，文件关联和其它参数由完整的提权重启路径携带。
 #[cfg(target_os = "windows")]
-fn can_use_scheduled_task_for_current_args() -> bool {
-    std::env::args()
-        .skip(1)
-        .all(|arg| arg == ADMIN_RESTARTED_ARG)
+fn scheduled_task_for_args(args: &[String]) -> Option<AdminTask> {
+    if args
+        .iter()
+        .any(|arg| arg != ADMIN_RESTARTED_ARG && arg != crate::autostart::AUTO_LAUNCH_ARG)
+    {
+        return None;
+    }
+    Some(if crate::autostart::is_autostart_launch(args) {
+        AdminTask::Autostart
+    } else {
+        AdminTask::Manual
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -429,4 +450,33 @@ fn wide_null(value: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use crate::autostart::AUTO_LAUNCH_ARG;
+
+    #[test]
+    fn administrator_tasks_preserve_autostart_and_allow_file_argument_fallback() {
+        let executable = Path::new(r"C:\Program Files\EcoPasteSuper\EcoPasteSuper.exe");
+        let autostart = vec![AUTO_LAUNCH_ARG.to_owned()];
+        assert_eq!(scheduled_task_for_args(&[]), Some(AdminTask::Manual));
+        assert_eq!(
+            scheduled_task_for_args(&autostart),
+            Some(AdminTask::Autostart)
+        );
+        assert_eq!(
+            scheduled_task_for_args(&[ADMIN_RESTARTED_ARG.to_owned(), AUTO_LAUNCH_ARG.to_owned()]),
+            Some(AdminTask::Autostart)
+        );
+        assert_eq!(
+            scheduled_task_for_args(&[r"C:\Backup\history.ecopastebak".to_owned()]),
+            None
+        );
+        assert!(!scheduled_task_action(executable, AdminTask::Manual).contains(AUTO_LAUNCH_ARG));
+        let action = scheduled_task_action(executable, AdminTask::Autostart);
+        assert!(action.starts_with(r#""C:\Program Files\EcoPasteSuper\EcoPasteSuper.exe""#));
+        assert!(action.ends_with(&format!("{ADMIN_RESTARTED_ARG} {AUTO_LAUNCH_ARG}")));
+    }
 }

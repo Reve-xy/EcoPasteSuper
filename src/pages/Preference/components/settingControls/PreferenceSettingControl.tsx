@@ -12,10 +12,10 @@ import type {
   PreferenceSettingChangeHandler,
   SettingValue,
 } from "../../types/preferences";
-import { SponsorQrControl } from "./AboutControls";
 import ActionControl from "./ActionControl";
 import CaptureOrderControl from "./CaptureOrderControl";
 import ClipboardGroupSelectControl from "./ClipboardGroupSelectControl";
+import DirectoryControl from "./DirectoryControl";
 import NumberControl from "./NumberControl";
 import PermissionControl from "./PermissionControl";
 import RetentionControl, { resolveRetentionValue } from "./RetentionControl";
@@ -30,6 +30,7 @@ import TextControl from "./TextControl";
 
 interface PreferenceSettingControlProps {
   disabled: boolean;
+  labelledBy: string;
   setting: PreferenceSetting;
   settings: Settings;
   value?: SettingValue;
@@ -50,6 +51,7 @@ interface PreferenceSettingControlProps {
 const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
   const {
     disabled,
+    labelledBy,
     setting,
     settings,
     storageLocation,
@@ -63,12 +65,11 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
   };
 
   switch (setting.control.type) {
-    case "sponsorQr":
-      return <SponsorQrControl setting={setting} />;
     case "switch":
       return (
         <SwitchControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={Boolean(value)}
@@ -81,6 +82,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
         return (
           <LanguageSwitcher
             disabled={disabled}
+            labelledBy={labelledBy}
             onChange={handleLanguageChange}
             value={settings.appearance.language}
           />
@@ -90,6 +92,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <SegmentedSelectControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={String(value ?? "")}
@@ -99,6 +102,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <SelectControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={value}
@@ -108,6 +112,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <ClipboardGroupSelectControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={typeof value === "string" ? value : "preserve"}
@@ -135,6 +140,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <NumberControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={typeof value === "number" ? value : 0}
@@ -144,6 +150,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <RetentionControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={resolveRetentionValue(value)}
@@ -153,6 +160,7 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <TextControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           value={typeof value === "string" ? value : ""}
@@ -162,9 +170,19 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
       return (
         <ShortcutRecorderControl
           disabled={disabled}
+          labelledBy={labelledBy}
           onChange={onChange}
           setting={setting}
           settings={settings}
+          value={typeof value === "string" ? value : ""}
+        />
+      );
+    case "directory":
+      return (
+        <DirectoryControl
+          disabled={disabled}
+          onChange={onChange}
+          setting={setting}
           value={typeof value === "string" ? value : ""}
         />
       );

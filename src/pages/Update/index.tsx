@@ -9,15 +9,18 @@ import {
   downloadUpdate,
   hideWindow,
   installUpdate,
+  isGitHubUpdateAccessError,
   openExternalUrl,
   skipUpdateVersion,
   type UpdateDownloadProgress,
   type UpdateMetadata,
 } from "@/commands";
 import { TAURI_EVENT } from "@/constants/events";
+import { GITHUB_REPOSITORY_URL } from "@/constants/urls";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { log } from "@/utils/log";
+import GitHubAccessPanel from "./GitHubAccessPanel";
 
 type UpdateViewState =
   | "idle"
@@ -53,6 +56,7 @@ const Update: FC = () => {
   const checkingRef = useRef(false);
   const [errorPhase, setErrorPhase] = useState<UpdateErrorPhase>("checking");
   const [errorMessage, setErrorMessage] = useState("");
+  const [githubAccessOpen, setGitHubAccessOpen] = useState(false);
   const statusText = resolveStatusText(t, state, errorPhase);
   const description = resolveDescription(
     t,
@@ -92,7 +96,11 @@ const Update: FC = () => {
       log.warn("check for updates failed", error);
       setErrorPhase("checking");
       setUpdateState("error");
-      setErrorMessage(resolveUnknownError(error));
+      setErrorMessage(
+        isGitHubUpdateAccessError(error)
+          ? t("update:github.accessDenied")
+          : resolveUnknownError(error),
+      );
     } finally {
       checkingRef.current = false;
     }
@@ -119,7 +127,11 @@ const Update: FC = () => {
       log.warn("download update failed", error);
       setErrorPhase("updating");
       setUpdateState("error");
-      setErrorMessage(resolveUnknownError(error));
+      setErrorMessage(
+        isGitHubUpdateAccessError(error)
+          ? t("update:github.accessDenied")
+          : resolveUnknownError(error),
+      );
     }
   };
 
@@ -164,6 +176,19 @@ const Update: FC = () => {
     }
   };
 
+  const openGitHubAccess = () => {
+    setGitHubAccessOpen(true);
+  };
+
+  const closeGitHubAccess = () => {
+    setGitHubAccessOpen(false);
+  };
+
+  const handleGitHubAccessSaved = async () => {
+    closeGitHubAccess();
+    await checkUpdates();
+  };
+
   const setUpdateState = (nextState: UpdateViewState) => {
     setState(nextState);
   };
@@ -189,6 +214,15 @@ const Update: FC = () => {
     },
   );
 
+  if (githubAccessOpen) {
+    return (
+      <GitHubAccessPanel
+        onCancel={closeGitHubAccess}
+        onSaved={handleGitHubAccessSaved}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen bg-ant-container text-ant-text">
       <main className="flex min-h-0 flex-1 flex-col px-7 pt-12 pb-5">
@@ -210,13 +244,24 @@ const Update: FC = () => {
             </p>
 
             {showReleaseNotesLink ? (
-              <Button
-                className="mt-1 h-auto p-0 text-sm"
-                onClick={openReleaseNotes}
-                type="link"
-              >
-                {t("update:actions.releaseNotes")}
-              </Button>
+              <div className="mt-1 flex flex-wrap gap-3">
+                <Button
+                  className="h-auto p-0 text-sm"
+                  onClick={openReleaseNotes}
+                  type="link"
+                >
+                  {t("update:actions.releaseNotes")}
+                </Button>
+                {state === "available" ? (
+                  <Button
+                    className="h-auto p-0 text-sm"
+                    onClick={openGitHubAccess}
+                    type="link"
+                  >
+                    {t("update:github.title")}
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
 
             {state === "error" && errorMessage ? (
@@ -244,6 +289,12 @@ const Update: FC = () => {
         </div>
 
         <footer className="mt-auto flex shrink-0 items-center gap-3 pt-4">
+          {state === "error" || state === "latest" || state === "idle" ? (
+            <Button className="p-0" onClick={openGitHubAccess} type="link">
+              {t("update:github.title")}
+            </Button>
+          ) : null}
+
           {state === "available" ? (
             <Button onClick={skipCurrentVersion} shape="round">
               {t("update:actions.skip")}
@@ -362,7 +413,7 @@ function resolveProgressPercent(
 function resolveReleaseNotesUrl(version: string) {
   const tag = version.startsWith("v") ? version : `v${version}`;
 
-  return `https://github.com/EcoPasteHub/EcoPaste/releases/tag/${tag}`;
+  return `${GITHUB_REPOSITORY_URL}/releases/tag/${encodeURIComponent(tag)}`;
 }
 
 function formatBytes(value: number) {

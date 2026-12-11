@@ -9,16 +9,11 @@ import type {
 } from "@/pages/Preference/types/preferences";
 import { settingsState } from "@/stores/settings";
 import type { Settings } from "@/types/settings";
+import { isWin } from "@/utils/is";
 import OnboardingPreferenceCard from "./OnboardingPreferenceCard";
 import OnboardingStepLayout from "./OnboardingStepLayout";
 
 const PERMISSION_SETTINGS = findPreferenceSectionSettings("permissions");
-const DESCRIPTION_PLATFORM = PERMISSION_SETTINGS.some((setting) => {
-  return setting.id === "permissions.runAsAdministrator";
-})
-  ? "windows"
-  : "macos";
-
 const PermissionsStep: FC = () => {
   const { t } = useTranslation("onboarding");
   const settings = useSnapshot(settingsState) as Settings;
@@ -27,15 +22,19 @@ const PermissionsStep: FC = () => {
     setting: PreferenceSetting,
     value: SettingValue,
   ) => {
-    await commitSettingChange(setting, value);
+    return commitSettingChange(setting, value);
   };
 
   return (
     <OnboardingStepLayout
       contentClassName="flex flex-col gap-4"
-      description={t(`permissions.description.${DESCRIPTION_PLATFORM}`)}
+      description={t(
+        isWin
+          ? "permissions.description.windows"
+          : "permissions.description.macos",
+      )}
       icon={<i aria-hidden="true" className="i-lucide:shield-check" />}
-      title={t("permissions.title")}
+      title={t(isWin ? "permissions.optionalTitle" : "permissions.title")}
     >
       {PERMISSION_SETTINGS.map((setting) => {
         return (

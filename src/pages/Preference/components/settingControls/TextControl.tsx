@@ -16,7 +16,7 @@ interface TextControlProps extends ControlProps {
  */
 const TextControl: FC<TextControlProps> = (props) => {
   const { t } = useTranslation("preferences");
-  const { disabled, onChange, setting, value } = props;
+  const { disabled, labelledBy, onChange, setting, value } = props;
   const [draft, setDraft] = useState(value);
   const control = setting.control.type === "text" ? setting.control : null;
 
@@ -44,6 +44,7 @@ const TextControl: FC<TextControlProps> = (props) => {
 
   return (
     <Input
+      aria-labelledby={labelledBy}
       disabled={disabled}
       onBlur={handleBlur}
       onChange={handleChange}

@@ -17,7 +17,7 @@ export const SegmentedSelectControl: FC<SegmentedSelectControlProps> = (
   props,
 ) => {
   const { t } = useTranslation("preferences");
-  const { disabled, onChange, setting, value } = props;
+  const { disabled, labelledBy, onChange, setting, value } = props;
 
   if (setting.control.type !== "segmented") return null;
 
@@ -31,9 +31,12 @@ export const SegmentedSelectControl: FC<SegmentedSelectControlProps> = (
 
   return (
     <Select
+      aria-labelledby={labelledBy}
+      className="w-36 max-w-full"
       disabled={disabled}
       onChange={handleChange}
       options={options}
+      popupMatchSelectWidth={false}
       value={value}
     />
   );
@@ -49,7 +52,7 @@ interface SelectControlProps extends ControlProps {
  */
 export const SelectControl: FC<SelectControlProps> = (props) => {
   const { t } = useTranslation("preferences");
-  const { disabled, onChange, setting, value } = props;
+  const { disabled, labelledBy, onChange, setting, value } = props;
 
   if (setting.control.type !== "select") return null;
 
@@ -63,10 +66,13 @@ export const SelectControl: FC<SelectControlProps> = (props) => {
 
   return (
     <Select
+      aria-labelledby={labelledBy}
+      className="w-36 max-w-full"
       disabled={disabled}
       mode={setting.control.mode}
       onChange={handleChange}
       options={options}
+      popupMatchSelectWidth={false}
       value={value as string | number | string[] | number[]}
     />
   );

@@ -1,5 +1,7 @@
+import { getName, getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
+import { arch, version } from "@tauri-apps/plugin-os";
 import type { TableColumnsType, TableProps } from "antd";
 import { Button, Modal, Space, Table, Tooltip } from "antd";
 import type { TFunction } from "i18next";
@@ -25,31 +27,46 @@ import {
   type StorageLocation,
   type WindowLifecyclePhase,
   type WindowLifecycleSnapshot,
+  writeTextToClipboard,
 } from "@/commands";
 import CustomIconButton from "@/components/CustomIconButton";
-import { GITHUB_URL } from "@/constants/urls";
+import { GITHUB_REPOSITORY_URL } from "@/constants/urls";
 import { WINDOW_LABEL } from "@/constants/windows";
+import { demoMaskState, toggleDemoMask } from "@/stores/demoMask";
 import { resetSettings } from "@/stores/settings";
 import type { ClipboardGroupRecord } from "@/types/clipboard";
-import { getModalApi } from "@/utils/feedback";
+import { getMessageApi, getModalApi } from "@/utils/feedback";
+import { isLinux, isMac } from "@/utils/is";
 import { log } from "@/utils/log";
 import type { PreferenceSetting } from "../../types/preferences";
 import { translatePreferenceControlLabel } from "../../utils/preferenceI18n";
 import BackupExportModal from "../BackupExportModal";
 import ClipboardGroupManagerModal from "../ClipboardGroupManagerModal";
+import GnomeWaylandModal from "../GnomeWaylandModal";
+import RecycleBinModal from "../RecycleBinModal";
+import S3BackupModal from "../S3BackupModal";
+import StorageMaintenanceModal from "../StorageMaintenanceModal";
+import UsageStatsModal from "../UsageStatsModal";
 import ControlFrame from "./ControlFrame";
 
 const BACKUP_EXTENSION = "ecopastebak";
 const ABOUT_CHECK_UPDATES_SETTING_ID = "about.checkUpdates";
-const ABOUT_GITHUB_SETTING_ID = "about.github";
+const ABOUT_COPY_DIAGNOSTICS_SETTING_ID = "about.copyDiagnostics";
+const ABOUT_REPOSITORY_SETTING_ID = "about.repository";
 const CLEAN_CACHE_SETTING_ID = "localData.cleanCache";
 const CUSTOM_GROUPS_SETTING_ID = "organizing.customGroups";
 const DATA_DIRECTORY_SETTING_ID = "localData.dataDirectory";
+const DEMO_MASK_SETTING_ID = "control.demoMask";
 const EXPORT_BACKUP_SETTING_ID = "backup.exportHistory";
+const RECYCLE_BIN_SETTING_ID = "localData.recycleBin";
+const S3_CLOUD_SETTING_ID = "backup.cloudSnapshots";
 const IMPORT_BACKUP_SETTING_ID = "backup.importHistory";
 const LOG_DIRECTORY_SETTING_ID = "localData.logDirectory";
+const USAGE_STATS_SETTING_ID = "localData.usageStats";
+const STORAGE_MAINTENANCE_SETTING_ID = "localData.storageMaintenance";
 const REOPEN_ONBOARDING_SETTING_ID = "control.reopenOnboarding";
 const RESET_PREFERENCES_SETTING_ID = "diagnostics.resetPreferences";
+const GNOME_WAYLAND_SETTING_ID = "diagnostics.gnomeWayland";
 const WINDOW_LIFECYCLE_SETTING_ID = "diagnostics.windowLifecycle";
 const WINDOW_LIFECYCLE_I18N_PREFIX =
   "schema.settings.diagnostics.windowLifecycle";
@@ -107,6 +124,9 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     ClipboardGroupRecord[]
   >([]);
   const [lifecycleModalOpen, setLifecycleModalOpen] = useState(false);
+  const [dialogPhase, setDialogPhase] = useState<"closed" | "open" | "closing">(
+    "closed",
+  );
   const [lifecycleSnapshot, setLifecycleSnapshot] = useState<
     WindowLifecycleSnapshot[]
   >([]);
@@ -157,7 +177,19 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     }
   };
 
-  const changeDataDirectory = async () => {
+  const migrateDataDirectory = async (target: string) => {
+    setLoading(true);
+    try {
+      const result = await runWithKeepalive("change-data-directory", () => {
+        return changeStorageLocation(target);
+      });
+      markActionComplete(result);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pickDataDirectory = async () => {
     setLoading(true);
     try {
       const selected = await runWithKeepalive("change-data-directory", () => {
@@ -167,15 +199,30 @@ const ActionControl: FC<ActionControlProps> = (props) => {
           title: t("preferences:storageLocation.pickTitle"),
         });
       });
-      if (!selected || Array.isArray(selected)) return;
+      if (!selected || Array.isArray(selected)) {
+        return null;
+      }
 
-      const result = await runWithKeepalive("change-data-directory", () => {
-        return changeStorageLocation(selected);
-      });
-      markActionComplete(result);
+      return selected;
     } finally {
       setLoading(false);
     }
+  };
+
+  const confirmChangeDataDirectory = async () => {
+    const target = await pickDataDirectory();
+    if (!target) return;
+
+    getModalApi().confirm({
+      cancelText: t("common:actions.cancel"),
+      centered: true,
+      content: t("preferences:storageLocation.changeConfirmContent"),
+      okText: t("preferences:storageLocation.change"),
+      onOk: () => {
+        return migrateDataDirectory(target);
+      },
+      title: t("preferences:storageLocation.changeConfirmTitle"),
+    });
   };
 
   const resetDataDirectory = async () => {
@@ -320,18 +367,69 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     markActionComplete();
   };
 
+  const copyDiagnostics = async () => {
+    setLoading(true);
+    try {
+      const [name, appVersion] = await Promise.all([getName(), getVersion()]);
+      const system = isMac ? "macOS" : "Windows";
+
+      await writeTextToClipboard(
+        t("preferences:about.diagnosticsText", {
+          appVersion,
+          architecture: arch(),
+          name,
+          system: isLinux ? "Linux" : system,
+          systemVersion: version(),
+        }),
+        null,
+      );
+      getMessageApi().success(t("preferences:about.diagnosticsCopied"));
+    } catch (error) {
+      log.error("copy diagnostics failed", error);
+      getMessageApi().error(t("preferences:about.diagnosticsCopyFailed"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleClick = async () => {
+    if (setting.id === ABOUT_COPY_DIAGNOSTICS_SETTING_ID) {
+      await copyDiagnostics();
+      return;
+    }
+
     if (setting.id === ABOUT_CHECK_UPDATES_SETTING_ID) {
       await runWithKeepalive("open-update-window", openUpdateWindow);
       markActionComplete();
       return;
     }
 
-    if (setting.id === ABOUT_GITHUB_SETTING_ID) {
-      await runWithKeepalive("open-github", () => {
-        return openExternalUrl(GITHUB_URL);
+    if (setting.id === ABOUT_REPOSITORY_SETTING_ID) {
+      await runWithKeepalive("open-github-repository", () => {
+        return openExternalUrl(GITHUB_REPOSITORY_URL);
       });
       markActionComplete();
+      return;
+    }
+
+    if (
+      setting.id === S3_CLOUD_SETTING_ID ||
+      setting.id === USAGE_STATS_SETTING_ID ||
+      setting.id === STORAGE_MAINTENANCE_SETTING_ID ||
+      setting.id === RECYCLE_BIN_SETTING_ID ||
+      setting.id === GNOME_WAYLAND_SETTING_ID
+    ) {
+      setDialogPhase("open");
+      return;
+    }
+
+    if (setting.id === DEMO_MASK_SETTING_ID) {
+      await toggleDemoMask();
+      getMessageApi().success(
+        demoMaskState.enabled
+          ? t("preferences:schema.settings.control.demoMask.enabledToast")
+          : t("preferences:schema.settings.control.demoMask.disabledToast"),
+      );
       return;
     }
 
@@ -385,6 +483,22 @@ const ActionControl: FC<ActionControlProps> = (props) => {
     }
   };
 
+  const closeDialog = () => {
+    setDialogPhase("closing");
+  };
+
+  const finishDialogClose = () => {
+    setDialogPhase((current) => {
+      return current === "closing" ? "closed" : current;
+    });
+  };
+
+  const dialogProps = {
+    afterClose: finishDialogClose,
+    onCancel: closeDialog,
+    open: dialogPhase === "open",
+  };
+
   const openDataDirectory = async () => {
     setLoading(true);
     try {
@@ -418,7 +532,7 @@ const ActionControl: FC<ActionControlProps> = (props) => {
               disabled={disabled || loading}
               icon={<i aria-hidden="true" className="i-lucide:folder-sync" />}
               loading={loading}
-              onClick={changeDataDirectory}
+              onClick={confirmChangeDataDirectory}
               type="default"
             />
           </Tooltip>
@@ -449,6 +563,27 @@ const ActionControl: FC<ActionControlProps> = (props) => {
           {translatePreferenceControlLabel(t, setting)}
         </Button>
       </ControlFrame>
+
+      {setting.id === S3_CLOUD_SETTING_ID && dialogPhase !== "closed" ? (
+        <S3BackupModal {...dialogProps} />
+      ) : null}
+
+      {setting.id === USAGE_STATS_SETTING_ID && dialogPhase !== "closed" ? (
+        <UsageStatsModal {...dialogProps} />
+      ) : null}
+
+      {setting.id === STORAGE_MAINTENANCE_SETTING_ID &&
+      dialogPhase !== "closed" ? (
+        <StorageMaintenanceModal {...dialogProps} />
+      ) : null}
+
+      {setting.id === RECYCLE_BIN_SETTING_ID && dialogPhase !== "closed" ? (
+        <RecycleBinModal {...dialogProps} />
+      ) : null}
+
+      {setting.id === GNOME_WAYLAND_SETTING_ID && dialogPhase !== "closed" ? (
+        <GnomeWaylandModal {...dialogProps} />
+      ) : null}
 
       {setting.id === EXPORT_BACKUP_SETTING_ID ? (
         <BackupExportModal

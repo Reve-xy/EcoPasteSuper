@@ -295,6 +295,29 @@ pub fn on_hidden(app: &AppHandle, label: &str, reason: &str) {
     if let Some(manager) = manager(app) {
         manager.transition(app, label, LifecyclePhase::HiddenWarm, reason);
     }
+
+    // 引导向导被关掉即视为「用户不需要」：完成标记立即置位，避免下次启动
+    // 再弹一遍（正常走完最后一步本来也会置位，这里覆盖中途关闭的路径）。
+    if label == crate::window::ONBOARDING_WINDOW_LABEL {
+        mark_onboarding_completed(app);
+    }
+}
+
+/// 把 onboarding.completed 置 true；已置位或写入失败都不打断窗口流程。
+/// 走 `store.update` 而非直接改快照，保证落盘与 `settings://updated` 广播一致。
+fn mark_onboarding_completed(app: &AppHandle) {
+    use tauri::Manager;
+
+    if let Some(store) = app.try_state::<crate::settings::SettingsStore>() {
+        if store.snapshot().onboarding.completed {
+            return;
+        }
+
+        let patch = serde_json::json!({ "onboarding": { "completed": true } });
+        if let Err(err) = store.update(patch) {
+            log::warn!("mark onboarding completed on hide failed: {err}");
+        }
+    }
 }
 
 /// 前端 ready handshake：标记窗口前端已完成基础初始化。
@@ -414,15 +437,16 @@ pub fn snapshot(app: &AppHandle) -> Vec<LifecycleSnapshot> {
         return Vec::new();
     };
 
-    manager.with_states(|states| {
-        descriptors()
-            .iter()
-            .map(|descriptor| {
-                let window = app.get_webview_window(descriptor.label);
-                let visible = window
-                    .as_ref()
-                    .and_then(|window| window.is_visible().ok())
-                    .unwrap_or(false);
+    descriptors()
+        .iter()
+        .map(|descriptor| {
+            // 原生可见性查询会等待 UI 线程；该线程显示菜单时也会登记生命周期。
+            let window = app.get_webview_window(descriptor.label);
+            let visible = window
+                .as_ref()
+                .and_then(|window| window.is_visible().ok())
+                .unwrap_or(false);
+            manager.with_states(|states| {
                 let Some(state) = states.get_mut(descriptor.label) else {
                     return LifecycleSnapshot {
                         dirty_owner_count: 0,
@@ -458,8 +482,8 @@ pub fn snapshot(app: &AppHandle) -> Vec<LifecycleSnapshot> {
                     visible,
                 }
             })
-            .collect()
-    })
+        })
+        .collect()
 }
 
 /// 解析诊断快照展示阶段；`Created` 仅在真实 WebView 存在时表示已创建。

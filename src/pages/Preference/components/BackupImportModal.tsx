@@ -23,6 +23,7 @@ interface BackupImportForm {
   strategy: BackupImportStrategy;
   password?: string;
   overwriteConfirmed?: boolean;
+  restoreSettings?: boolean;
 }
 
 /**
@@ -79,6 +80,7 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
     form.setFieldsValue({
       overwriteConfirmed: false,
       password: "",
+      restoreSettings: false,
       strategy: "merge",
     });
     setOverwriteReadSecondsLeft(OVERWRITE_READ_SECONDS);
@@ -135,6 +137,8 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
           path: target.path,
         },
         {
+          restoreSettings:
+            values.strategy === "merge" && values.restoreSettings === true,
           strategy: values.strategy,
         },
       );
@@ -168,6 +172,7 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
         initialValues={{
           overwriteConfirmed: false,
           password: "",
+          restoreSettings: false,
           strategy: "merge",
         }}
         layout="vertical"
@@ -245,7 +250,18 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
               </Checkbox>
             </Form.Item>
           </>
-        ) : null}
+        ) : (
+          <Form.Item
+            className="mb-0"
+            extra={t("preferences:backup.import.restoreSettingsHint")}
+            name="restoreSettings"
+            valuePropName="checked"
+          >
+            <Checkbox>
+              {t("preferences:backup.import.restoreSettings")}
+            </Checkbox>
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   );

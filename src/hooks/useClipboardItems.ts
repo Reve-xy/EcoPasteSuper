@@ -6,9 +6,11 @@ import type { ClipboardItem, ClipboardItemQuery } from "@/types/clipboard";
  * 后端分页大小。保持略大于一屏的原有取值，range cache 以此对齐请求边界。
  */
 const PAGE_SIZE = 30;
-const PRELOAD_ROWS = 30;
-const CACHE_MAX_ROWS = 180;
-const CACHE_KEEP_RADIUS = 90;
+/** 可视范围外的预取行数：快速滚动时给 IPC 往返留提前量，避免骨架闪烁。 */
+const PRELOAD_ROWS = 60;
+/** 缓存上限与保留半径：滚动回看时命中缓存而不是重新出现骨架。 */
+const CACHE_MAX_ROWS = 420;
+const CACHE_KEEP_RADIUS = 210;
 
 interface ClipboardItemsRange {
   end: number;
@@ -42,6 +44,8 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadedInitial, setLoadedInitial] = useState(false);
+  /** 初始加载失败（区别于空数据）：由调用方提供重试入口。 */
+  const [initialFailed, setInitialFailed] = useState(false);
   const [loadingRangeCount, setLoadingRangeCount] = useState(0);
 
   const commitItems = useCallback((nextItems: Map<number, ClipboardItem>) => {
@@ -121,7 +125,8 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         commitTotal(nextTotal);
         commitLoadedInitial(true);
       } catch {
-        // 命令包装层已统一 log + toast；这里只避免初始请求失败后卡在 loading。
+        // 命令包装层已统一 log + toast；初始请求失败进入失败态（区别于空数据），
+        // 提供重试入口；翻页失败保持已加载数据不动。
         if (
           options.token === requestTokenRef.current &&
           !loadedInitialRef.current
@@ -129,6 +134,7 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
           commitItems(new Map());
           commitTotal(0);
           commitLoadedInitial(true);
+          setInitialFailed(true);
         }
       } finally {
         if (options.token === requestTokenRef.current) {
@@ -182,6 +188,7 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     commitTotal(0);
     commitLoadedInitial(false);
     setLoading(true);
+    setInitialFailed(false);
     viewRangeRef.current = {
       end: PAGE_SIZE - 1,
       start: 0,
@@ -214,6 +221,55 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     });
   }, [commitItems, fetchRange, resetLoadingRanges]);
 
+  /** 用服务端的最新下标整页替换缓存。锚点失效或用户已滚动时保留当前视图。 */
+  const reloadAroundItem = useCallback(
+    async (id: string, shouldApply: () => boolean) => {
+      const token = requestTokenRef.current;
+      const { start, end } = viewRangeRef.current;
+      try {
+        const page = await listClipboardItems(
+          { ...queryRef.current, limit: end - start + 1 + 2 * PRELOAD_ROWS },
+          id,
+        );
+        const { anchor } = page;
+        if (
+          token !== requestTokenRef.current ||
+          !anchor ||
+          page.list[anchor.index - anchor.offset]?.id !== id ||
+          !shouldApply()
+        ) {
+          return null;
+        }
+
+        const nextItems = new Map<number, ClipboardItem>();
+        // Sticky 行在主列表上方渲染。刷新中段时保留本页范围外已加载的置顶行。
+        for (let index = 0; index < anchor.offset; index++) {
+          const item = itemsRef.current.get(index);
+          if (!item?.isPinned || index >= page.total) break;
+          nextItems.set(index, item);
+        }
+        page.list.forEach((item, index) => {
+          nextItems.set(anchor.offset + index, item);
+        });
+
+        requestTokenRef.current += 1;
+        viewRangeRef.current = {
+          end: Math.min(page.total - 1, anchor.index + end - start),
+          start: anchor.index,
+        };
+        resetLoadingRanges();
+        commitItems(nextItems);
+        commitTotal(page.total);
+        setLoading(false);
+        return anchor.index;
+      } catch {
+        // 命令层已报告错误，保留原列表供继续浏览或重试。
+        return null;
+      }
+    },
+    [commitItems, commitTotal, resetLoadingRanges],
+  );
+
   const loadRange = useCallback(
     (startIndex: number, endIndex: number) => {
       viewRangeRef.current = {
@@ -234,6 +290,14 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     },
     [items],
   );
+
+  /**
+   * 当前缓存中已加载的条目（不依赖索引连续性——缓存淘汰会留空洞，
+   * 全选已加载时不能按「从 0 连续取」遍历，否则会漏选）。
+   */
+  const getLoadedItems = useCallback(() => {
+    return [...itemsRef.current.values()];
+  }, []);
 
   const findItemById = useCallback(
     (id: string) => {
@@ -285,6 +349,46 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     [commitItems, commitTotal, fetchRange, getItemIndexById],
   );
 
+  const removeItemsByIds = useCallback(
+    (removedIds: string[]) => {
+      const removeSet = new Set(removedIds);
+      const removedIndexes = new Set<number>();
+
+      for (const [index, item] of itemsRef.current) {
+        if (removeSet.has(item.id)) removedIndexes.add(index);
+      }
+
+      if (removedIndexes.size === 0) return;
+
+      // 批量删除后重排剩余条目的 index：每个保留项前移其前方被删项的数量。
+      const nextItems = new Map<number, ClipboardItem>();
+      for (const [index, item] of itemsRef.current) {
+        if (removedIndexes.has(index)) continue;
+
+        let shift = 0;
+        for (const removedIndex of removedIndexes) {
+          if (removedIndex < index) shift += 1;
+        }
+
+        nextItems.set(index - shift, item);
+      }
+
+      const nextTotal = Math.max(0, totalRef.current - removedIndexes.size);
+      trimCache(nextItems, viewRangeRef.current, nextTotal);
+      commitItems(nextItems);
+      commitTotal(nextTotal);
+      void fetchRange(
+        viewRangeRef.current.start - PRELOAD_ROWS,
+        viewRangeRef.current.end + PRELOAD_ROWS,
+        {
+          force: true,
+          token: requestTokenRef.current,
+        },
+      );
+    },
+    [commitItems, commitTotal, fetchRange],
+  );
+
   const patchItemById = useCallback(
     (id: string, patch: Partial<ClipboardItem>) => {
       const index = getItemIndexById(id);
@@ -302,6 +406,8 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
 
   useEffect(() => {
     queryRef.current = {
+      createdAfter: query.createdAfter,
+      createdBefore: query.createdBefore,
       favorite: query.favorite,
       group: query.group,
       groupId: query.groupId,
@@ -309,10 +415,14 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
       kind: query.kind,
       pinned: query.pinned,
       sort: query.sort,
+      sourceAppId: query.sourceAppId,
+      textFilter: query.textFilter,
     };
     resetAndReload();
   }, [
     resetAndReload,
+    query.createdAfter,
+    query.createdBefore,
     query.favorite,
     query.group,
     query.groupId,
@@ -320,20 +430,26 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     query.kind,
     query.pinned,
     query.sort,
+    query.sourceAppId,
+    query.textFilter,
   ]);
 
   return {
     findItemById,
     getItem,
     getItemIndexById,
+    getLoadedItems,
+    initialFailed,
     loadedInitial,
     loading,
     loadingMore: loadingRangeCount > 0 && loadedInitial,
     loadRange,
     patchItemById,
     reload,
+    reloadAroundItem,
     reloadCurrentRange,
     removeItemById,
+    removeItemsByIds,
     total,
   };
 };

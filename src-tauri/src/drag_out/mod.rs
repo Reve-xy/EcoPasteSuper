@@ -11,6 +11,7 @@
 //! - Windows：文件复用 `drag` crate（`IDataObject(CF_HDROP)` + `DoDragDrop`）；
 //!   文本自实现于 [`windows`]（`drag` 的 `DragItem::Data` 在 Windows 是 dummy 实现，
 //!   永远拖一个 "./" 目录而不是真实数据）。
+//! - Linux：通过 GTK 发送文件 URI，交接结束后释放回调。
 //!
 //! 线程模型：
 //! - macOS：`beginDraggingSession` 必须在主线程。命令层用 `app.run_on_main_thread` 派发。
@@ -19,10 +20,14 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 use tauri::WebviewWindow;
 
 use crate::core::{AppError, Result};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
@@ -57,6 +62,10 @@ pub fn start_drag_files(
     {
         windows::start_drag_files(window, paths, preview_png)
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::start_drag_files(window, paths, preview_png)
+    }
 }
 
 /// 启动一次文本 drag-out。
@@ -87,5 +96,14 @@ pub fn start_drag_text(
     #[cfg(target_os = "windows")]
     {
         windows::start_drag_text(window, &plain, html.as_deref(), rtf.as_deref(), preview_png)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (html, rtf, preview_png);
+        let lang = crate::i18n::current_language(window.app_handle());
+        Err(AppError::Clipboard(
+            crate::i18n::commands::label(lang, crate::i18n::keys::CommandKey::DragTextUnavailable)
+                .to_owned(),
+        ))
     }
 }

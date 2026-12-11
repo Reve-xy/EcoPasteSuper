@@ -39,6 +39,8 @@ const Footer = () => {
         trigger="click"
       >
         <CustomIconButton
+          aria-expanded={popoverOpen}
+          aria-label={t("footer.shortcuts")}
           icon={
             <KeyHint
               hintKey="K"

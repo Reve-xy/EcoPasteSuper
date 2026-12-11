@@ -15,6 +15,7 @@
     "windows": [
       {
         "acceptFirstMouse": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI",
         "alwaysOnTop": true,
         "decorations": false,
         "focusable": false,
@@ -23,8 +24,9 @@
         "maximizable": false,
         "minHeight": 600,
         "minWidth": 360,
+        "resizable": false,
         "skipTaskbar": true,
-        "title": "EcoPaste",
+        "title": "EcoPasteSuper",
         "transparent": true,
         "url": "index.html/#/",
         "visible": false,
@@ -39,9 +41,8 @@
     "frontendDist": "../dist"
   },
   "bundle": {
-    "active": true,
-    "copyright": "Copyright 2026 ayangweb",
-    "createUpdaterArtifacts": true,
+    "active": false,
+    "copyright": "Copyright 2026 Rêve",
     "fileAssociations": [
       {
         "description": "EcoPaste history backup",
@@ -65,20 +66,20 @@
     "license": "Apache-2.0",
     "licenseFile": "../LICENSE",
     "resources": ["assets/tray.ico"],
-    "shortDescription": "EcoPaste",
-    "targets": ["nsis", "dmg", "app"]
+    "shortDescription": "EcoPasteSuper",
+    "targets": []
   },
-  "identifier": "com.ayangweb.eco-paste",
+  "identifier": "com.reve.ecp-paste-super",
   "plugins": {
     "updater": {
-      "active": true,
-      "endpoints": ["https://releases.ecopaste.cn/update?channel=stable"],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwMzUzRkJCQUI3NjY4RgpSV1NQWnJlNisxTURBbFE2WWJpUlBJR0x0OXJOclVuUGlVYVhoNjJPZitYN0Q4V05GeW1aU2w0Zwo=",
+      "endpoints": [],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY0MUUzRTVDNTM2NzA2MTEKUldRUkJtZFRYRDRlWkxoZ2VtdS9DV0RTcmdXK3BQNXluSlg2Zk82dG9ZQnh4eDAxNCtTRW1jblAK",
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }
     }
   },
-  "productName": "EcoPaste",
+  "productName": "EcoPasteSuper",
   "version": "../package.json"
 }

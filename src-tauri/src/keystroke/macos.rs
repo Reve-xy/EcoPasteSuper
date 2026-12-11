@@ -7,6 +7,16 @@ use crate::core::error::Result;
 /// kVK_ANSI_V，HIToolbox/Events.h 中定义的硬件无关键码。
 const KEY_V: CGKeyCode = 0x09;
 
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> u8;
+}
+
+/// 查询辅助功能授权。正常回贴只提示当前状态，不弹出系统授权窗口。
+pub(crate) fn history_paste_permitted() -> bool {
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
 /// 向系统事件队列投递一次 ⌘V，模拟「粘贴」。
 ///
 /// 需要使用者在「系统设置 → 隐私与安全性 → 辅助功能」授予本应用权限；

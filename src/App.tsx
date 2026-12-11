@@ -4,16 +4,19 @@ import type { ConfigProviderProps } from "antd";
 import { App as AntdApp, ConfigProvider } from "antd";
 import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
+import { MotionConfig } from "motion/react";
 import type { FC } from "react";
-import { use, useEffect } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { RouterProvider } from "react-router";
 import { useSnapshot } from "valtio";
 import { notifyWindowReady } from "@/commands";
 import { WINDOW_LABEL } from "@/constants/windows";
+import {
+  ReducedMotionContext,
+  useSystemReducedMotion,
+} from "@/hooks/useAppReducedMotion";
 import { useAppTheme } from "@/hooks/useAppTheme";
-import { router } from "./router";
-import { settingsReady, settingsState } from "./stores/settings";
+import { settingsState } from "./stores/settings";
 import "./stores/windowLifecycle";
 import type { Language } from "./types/settings";
 import { setMessageApi, setModalApi } from "./utils/feedback";
@@ -21,6 +24,13 @@ import { log } from "./utils/log";
 
 const ANTD_MODAL_CONFIG = {
   centered: true,
+} satisfies ConfigProviderProps["modal"];
+
+const PREFERENCE_MODAL_CONFIG = {
+  ...ANTD_MODAL_CONFIG,
+  cancelButtonProps: { className: "min-w-18" },
+  classNames: { footer: "[&_.ant-btn]:min-w-18" },
+  okButtonProps: { className: "min-w-18" },
 } satisfies ConfigProviderProps["modal"];
 
 /**
@@ -32,7 +42,12 @@ const resolveAntdLocale = (language: Language) => {
   return zhCN;
 };
 
-const AppContent: FC = () => {
+interface AppProps {
+  Content: FC;
+}
+
+const AppContent: FC<AppProps> = (props) => {
+  const { Content } = props;
   const { message, modal } = AntdApp.useApp();
 
   useEffect(() => {
@@ -40,16 +55,11 @@ const AppContent: FC = () => {
     setModalApi(modal);
   }, [message, modal]);
 
-  return <RouterProvider router={router} />;
+  return <Content />;
 };
 
-/**
- * 等待 Rust 设置首屏快照灌入后再渲染，避免组件读到空对象闪烁默认值。
- * `use()` 在 promise pending 时抛出，由父级（`main.tsx`）的 Suspense 接住。
- */
-const App: FC = () => {
-  use(settingsReady);
-
+const App: FC<AppProps> = (props) => {
+  const { Content } = props;
   const { i18n } = useTranslation();
   const settings = useSnapshot(settingsState);
   const windowLabel = getCurrentWebviewWindow().label;
@@ -59,7 +69,13 @@ const App: FC = () => {
       : settings.appearance.theme;
   const language = settings.appearance.language;
   const antdTheme = useAppTheme(mode);
+  const systemReducedMotion = useSystemReducedMotion();
+  const reduceMotion = settings.appearance.reduceMotion || systemReducedMotion;
   const locale = resolveAntdLocale(language);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("reduce-motion", reduceMotion);
+  }, [reduceMotion]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -69,7 +85,7 @@ const App: FC = () => {
     void i18n.changeLanguage(language);
   }, [i18n, language]);
 
-  // settingsReady 已由 use() gate，挂载即视为前端基础初始化完成；回报 Rust 推进窗口到 ready 阶段。
+  // 首屏设置与当前窗口组件已就绪，回报 Rust 推进窗口到 ready 阶段。
   // notifyWindowReady 内部已吞掉并记录失败，这里无需再 try/catch。
   useMount(async () => {
     await notifyWindowReady(getCurrentWebviewWindow().label);
@@ -93,10 +109,22 @@ const App: FC = () => {
   });
 
   return (
-    <ConfigProvider locale={locale} modal={ANTD_MODAL_CONFIG} theme={antdTheme}>
-      <AntdApp>
-        <AppContent />
-      </AntdApp>
+    <ConfigProvider
+      locale={locale}
+      modal={
+        windowLabel === WINDOW_LABEL.PREFERENCE
+          ? PREFERENCE_MODAL_CONFIG
+          : ANTD_MODAL_CONFIG
+      }
+      theme={antdTheme}
+    >
+      <ReducedMotionContext.Provider value={reduceMotion}>
+        <MotionConfig reducedMotion={reduceMotion ? "always" : "never"}>
+          <AntdApp>
+            <AppContent Content={Content} />
+          </AntdApp>
+        </MotionConfig>
+      </ReducedMotionContext.Provider>
     </ConfigProvider>
   );
 };

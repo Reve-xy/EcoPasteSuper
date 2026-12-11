@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, State};
 
-use crate::clipboard::{icon_png, FileIconStore, ImageStore};
+#[cfg(target_os = "macos")]
+use crate::clipboard::icon_png;
+use crate::clipboard::{FileIconStore, ImageStore};
 use crate::core::{AppError, Result};
 use crate::db::items::find_item_by_id;
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind, Platform};
@@ -39,7 +41,7 @@ enum DragPayload {
 /// 平台差异（共用）：
 /// - macOS：`beginDraggingSession` 必须主线程；用 `run_on_main_thread` fire-and-forget。
 /// - Windows：`DoDragDrop` 必须在拥有窗口的线程（= Tauri 主线程）跑，否则 `QueryContinueDrag`
-///   立刻 `DRAGDROP_S_CANCEL`；这里用 `run_on_main_thread` + `mpsc` 同步等待。
+///   立刻 `DRAGDROP_S_CANCEL`；这里用 `run_on_main_thread` 把结果异步传回命令。
 #[tauri::command]
 pub async fn start_drag_clipboard_item(
     app: AppHandle,
@@ -60,12 +62,12 @@ pub async fn start_drag_clipboard_item(
 
     let preview = build_preview(&item, &payload, &store, &file_icon_store, &pool).await;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let window = window.clone();
         app.run_on_main_thread(move || {
             if let Err(err) = dispatch_drag(&window, payload, preview) {
-                log::error!("start drag (macos) failed: {err}");
+                log::error!("start drag failed: {err}");
             }
         })
         .map_err(|err| AppError::Clipboard(format!("dispatch to main thread failed: {err}")))?;
@@ -73,13 +75,20 @@ pub async fn start_drag_clipboard_item(
 
     #[cfg(target_os = "windows")]
     {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let _ = tx.send(dispatch_drag(&window, payload, preview));
+            // 解析载荷和缩略图期间鼠标可能已松开，避免开启无法结束的 OLE 拖拽。
+            let result = if drag_out::windows::drag_button_is_down() {
+                dispatch_drag(&window, payload, preview)
+            } else {
+                log::debug!("drag-out canceled before entering OLE: primary button released");
+                Ok(())
+            };
+            let _ = tx.send(result);
         })
         .map_err(|err| AppError::Clipboard(format!("dispatch to main thread failed: {err}")))?;
 
-        rx.recv()
+        rx.await
             .map_err(|err| AppError::Clipboard(format!("drag result channel closed: {err}")))??;
     }
 
@@ -168,8 +177,8 @@ fn resolve_drag_payload(
 /// - Image：读 [`ImageStore`] 已落盘的缩略图（最长边 300px，前端首次预览时已生成），
 ///   命中就是「这张图本身的缩略图」，比通用 PNG 文件图标有辨识度。
 /// - Files：按首个路径的 [`crate::clipboard::get_icon_cache_key`] 查 `file_type_icons` 表，
-///   命中读 [`FileIconStore`] 的缓存 PNG；未命中（罕见，仅冷启动后未浏览过该扩展名时）
-///   退回 [`icon_png`] 做一次性 OS 图标抽取（默认 256px，与缓存一致），不写回 DB。
+///   命中读 [`FileIconStore`] 的缓存 PNG；未命中时，Windows 使用内置预览，
+///   macOS 仍透过系统取文件图标。
 /// - Text：返回 None，由 drag_out 平台层基于文本内容现场渲染（保证有辨识度），
 ///   避免用「来源 app 图标」这种所有文本长一样的兜底。
 async fn build_preview(
@@ -188,9 +197,10 @@ async fn build_preview(
                 }
                 // 缩略图缺失（首次拖拽 + 前端尚未浏览过）：回退 OS 图标，不阻塞拖拽启动。
             }
-            read_cached_file_icon(pool, file_icon_store, &paths[0])
-                .await
-                .or_else(|| icon_png(&paths[0], None))
+            let cached = read_cached_file_icon(pool, file_icon_store, &paths[0]).await;
+            #[cfg(target_os = "macos")]
+            let cached = cached.or_else(|| icon_png(&paths[0], None));
+            cached
         }
     }
 }
@@ -215,7 +225,7 @@ async fn read_cached_file_icon(
     path: &std::path::Path,
 ) -> Option<Vec<u8>> {
     let cache_key = crate::clipboard::get_icon_cache_key(path);
-    let platform = current_platform();
+    let platform = Platform::current();
     let icon_file = match crate::db::file_icons::get_icon(pool, &cache_key, platform).await {
         Ok(Some(name)) => name,
         Ok(None) => return None,
@@ -234,16 +244,5 @@ async fn read_cached_file_icon(
             );
             None
         }
-    }
-}
-
-fn current_platform() -> Platform {
-    #[cfg(target_os = "macos")]
-    {
-        Platform::Macos
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Platform::Windows
     }
 }

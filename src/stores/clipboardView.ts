@@ -1,11 +1,18 @@
 import { proxy } from "valtio";
-import type { ClipboardCategory, ClipboardRange } from "@/types/clipboard";
+import type {
+  ClipboardCategory,
+  ClipboardRange,
+  ClipboardTimeFilter,
+} from "@/types/clipboard";
 
 interface ClipboardViewState {
   category: ClipboardCategory | null;
   keyword: string;
   groupId: string | null;
   range: ClipboardRange;
+  sourceAppId: string | null;
+  timeCustomDays: number;
+  timeFilter: ClipboardTimeFilter;
 }
 
 /**
@@ -20,4 +27,7 @@ export const clipboardViewState = proxy<ClipboardViewState>({
   groupId: null,
   keyword: "",
   range: "all",
+  sourceAppId: null,
+  timeCustomDays: 30,
+  timeFilter: "all",
 });

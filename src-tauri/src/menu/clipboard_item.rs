@@ -1,6 +1,6 @@
 //! 列表项右键菜单（Rust 侧）。
 //!
-//! - **macOS**：用原生 muda `Menu` + `popup_menu`。NSPanel 不 resignKey，菜单
+//! - **macOS / Linux**：用原生 muda `Menu` + `popup_menu`。macOS NSPanel 不 resignKey，菜单
 //!   弹出不会偷走前台焦点；菜单实例由 [`native::ClipboardItemMenuState`] 持有
 //!   到下次 popup 前替换，规避 tauri-apps/tauri#9470 的 muda use-after-free。
 //! - **Windows**：muda 的 `TrackPopupMenu` 必须把菜单 owner 拉到前台，会把用户
@@ -19,7 +19,7 @@ use crate::db::DatabaseState;
 use crate::settings::Language;
 
 /// 前端订阅事件：携带 `{action, itemId}`，由 `List.tsx` 派发到现有处理逻辑。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub const CLIPBOARD_MENU_ACTION_EVENT: &str = "clipboard://menu-action";
 
 /// 与前端 `ClipboardAction` 对齐（`serde(rename_all = "camelCase")`）。
@@ -30,16 +30,24 @@ pub enum ClipboardMenuAction {
     PasteAsPlainText,
     PasteAsPath,
     Copy,
+    SendToDevice,
     SaveImage,
     OpenLink,
+    CleanLink,
     SendEmail,
     RevealInFinder,
     RevealInExplorer,
     ToggleFavorite,
     TogglePinned,
     MoveToGroup,
+    EditContent,
     EditNote,
+    EditExpiry,
     Delete,
+    RunCommand,
+    PasteColorHex,
+    PasteColorRgb,
+    PasteColorCmyk,
 }
 
 impl ClipboardMenuAction {
@@ -58,8 +66,10 @@ impl ClipboardMenuAction {
             Self::PasteAsPlainText => Key::PasteAsPlainText,
             Self::PasteAsPath => Key::PasteAsPath,
             Self::Copy => Key::Copy,
+            Self::SendToDevice => Key::SendToDevice,
             Self::SaveImage => Key::SaveImage,
             Self::OpenLink => Key::OpenLink,
+            Self::CleanLink => Key::CleanLink,
             Self::SendEmail => Key::SendEmail,
             Self::RevealInFinder => Key::RevealInFinder,
             Self::RevealInExplorer => Key::RevealInExplorer,
@@ -78,6 +88,7 @@ impl ClipboardMenuAction {
                 }
             }
             Self::MoveToGroup => Key::MoveToGroup,
+            Self::EditContent => Key::EditContent,
             Self::EditNote => {
                 if has_note {
                     Key::EditNote
@@ -85,7 +96,12 @@ impl ClipboardMenuAction {
                     Key::AddNote
                 }
             }
+            Self::EditExpiry => Key::EditExpiry,
             Self::Delete => Key::Delete,
+            Self::RunCommand => Key::RunCommand,
+            Self::PasteColorHex => Key::PasteColorHex,
+            Self::PasteColorRgb => Key::PasteColorRgb,
+            Self::PasteColorCmyk => Key::PasteColorCmyk,
         };
 
         crate::i18n::clipboard_menu::label(lang, key)
@@ -97,15 +113,22 @@ impl ClipboardMenuAction {
             Self::Paste => Some("Enter"),
             Self::PasteAsPlainText | Self::PasteAsPath => Some("CmdOrCtrl+Enter"),
             Self::Copy => Some("CmdOrCtrl+C"),
+            Self::SendToDevice => None,
             Self::SaveImage => None,
             Self::OpenLink | Self::SendEmail | Self::RevealInFinder | Self::RevealInExplorer => {
                 Some("CmdOrCtrl+O")
             }
             Self::ToggleFavorite => Some("CmdOrCtrl+D"),
             Self::TogglePinned => Some("CmdOrCtrl+T"),
-            Self::MoveToGroup => None,
+            Self::MoveToGroup | Self::EditExpiry => None,
+            Self::EditContent => Some("CmdOrCtrl+E"),
             Self::EditNote => Some("CmdOrCtrl+M"),
             Self::Delete => Some("CmdOrCtrl+Backspace"),
+            Self::CleanLink
+            | Self::RunCommand
+            | Self::PasteColorHex
+            | Self::PasteColorRgb
+            | Self::PasteColorCmyk => None,
         }
     }
 }
@@ -117,19 +140,29 @@ pub(super) const ACTION_GROUPS: &[&[ClipboardMenuAction]] = &[
         ClipboardMenuAction::PasteAsPlainText,
         ClipboardMenuAction::PasteAsPath,
         ClipboardMenuAction::Copy,
+        ClipboardMenuAction::SendToDevice,
         ClipboardMenuAction::SaveImage,
     ],
     &[
         ClipboardMenuAction::OpenLink,
+        ClipboardMenuAction::CleanLink,
         ClipboardMenuAction::SendEmail,
         ClipboardMenuAction::RevealInFinder,
         ClipboardMenuAction::RevealInExplorer,
+        ClipboardMenuAction::RunCommand,
+    ],
+    &[
+        ClipboardMenuAction::PasteColorHex,
+        ClipboardMenuAction::PasteColorRgb,
+        ClipboardMenuAction::PasteColorCmyk,
     ],
     &[
         ClipboardMenuAction::ToggleFavorite,
         ClipboardMenuAction::TogglePinned,
         ClipboardMenuAction::MoveToGroup,
+        ClipboardMenuAction::EditContent,
         ClipboardMenuAction::EditNote,
+        ClipboardMenuAction::EditExpiry,
     ],
     &[ClipboardMenuAction::Delete],
 ];
@@ -152,6 +185,8 @@ pub struct PopupClipboardItemMenuInput {
     pub is_favorite: bool,
     pub is_pinned: bool,
     pub has_note: bool,
+    #[cfg(target_os = "windows")]
+    pub position: Option<tauri::LogicalPosition<f64>>,
 }
 
 /// 构建右键菜单所需的完整上下文，包含命令参数与实时读取的分组列表。
@@ -164,11 +199,13 @@ pub(super) struct ClipboardItemMenuRequest {
     pub is_favorite: bool,
     pub is_pinned: bool,
     pub has_note: bool,
+    #[cfg(target_os = "windows")]
+    pub position: Option<tauri::LogicalPosition<f64>>,
 }
 
 /// 菜单点击后 emit 给前端的 payload。Windows 自定义菜单窗也复用这个结构发回
 /// 剪贴板窗口，前端 `List.tsx` 只需订阅一次。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct MenuActionPayload {
@@ -178,10 +215,10 @@ pub(super) struct MenuActionPayload {
 }
 
 // ============================================================================
-// macOS：muda 原生菜单
+// macOS / Linux：muda 原生菜单
 // ============================================================================
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -212,16 +249,24 @@ mod native {
                 Self::PasteAsPlainText => "cim::pasteAsPlainText",
                 Self::PasteAsPath => "cim::pasteAsPath",
                 Self::Copy => "cim::copy",
+                Self::SendToDevice => "cim::sendToDevice",
                 Self::SaveImage => "cim::saveImage",
                 Self::OpenLink => "cim::openLink",
+                Self::CleanLink => "cim::cleanLink",
                 Self::SendEmail => "cim::sendEmail",
                 Self::RevealInFinder => "cim::revealInFinder",
                 Self::RevealInExplorer => "cim::revealInExplorer",
                 Self::ToggleFavorite => "cim::toggleFavorite",
                 Self::TogglePinned => "cim::togglePinned",
                 Self::MoveToGroup => "cim::moveToGroup",
+                Self::EditContent => "cim::editContent",
                 Self::EditNote => "cim::editNote",
+                Self::EditExpiry => "cim::editExpiry",
                 Self::Delete => "cim::delete",
+                Self::RunCommand => "cim::runCommand",
+                Self::PasteColorHex => "cim::pasteColorHex",
+                Self::PasteColorRgb => "cim::pasteColorRgb",
+                Self::PasteColorCmyk => "cim::pasteColorCmyk",
             }
         }
 
@@ -231,16 +276,24 @@ mod native {
                 ClipboardMenuAction::PasteAsPlainText,
                 ClipboardMenuAction::PasteAsPath,
                 ClipboardMenuAction::Copy,
+                ClipboardMenuAction::SendToDevice,
                 ClipboardMenuAction::SaveImage,
                 ClipboardMenuAction::OpenLink,
+                ClipboardMenuAction::CleanLink,
                 ClipboardMenuAction::SendEmail,
                 ClipboardMenuAction::RevealInFinder,
                 ClipboardMenuAction::RevealInExplorer,
                 ClipboardMenuAction::ToggleFavorite,
                 ClipboardMenuAction::TogglePinned,
                 ClipboardMenuAction::MoveToGroup,
+                ClipboardMenuAction::EditContent,
                 ClipboardMenuAction::EditNote,
+                ClipboardMenuAction::EditExpiry,
                 ClipboardMenuAction::Delete,
+                ClipboardMenuAction::RunCommand,
+                ClipboardMenuAction::PasteColorHex,
+                ClipboardMenuAction::PasteColorRgb,
+                ClipboardMenuAction::PasteColorCmyk,
             ];
             if id.starts_with(MOVE_GROUP_PREFIX) {
                 return Some(ClipboardMenuAction::MoveToGroup);
@@ -352,7 +405,21 @@ mod native {
             }
             first_group = false;
 
+            let mut color_submenu_built = false;
             for action in group_items {
+                if action == ClipboardMenuAction::PasteColorHex && !color_submenu_built {
+                    color_submenu_built = true;
+                    let submenu = build_color_submenu(app, lang)?;
+                    entries.push(Entry::Submenu(submenu));
+                    continue;
+                }
+                if matches!(
+                    action,
+                    ClipboardMenuAction::PasteColorRgb | ClipboardMenuAction::PasteColorCmyk
+                ) && color_submenu_built
+                {
+                    continue;
+                }
                 if action == ClipboardMenuAction::MoveToGroup {
                     let submenu = build_group_submenu(
                         app,
@@ -437,6 +504,39 @@ mod native {
             .map_err(Into::into)
     }
 
+    /// 「粘贴颜色为」子菜单：HEX / RGB / CMYK 三格式。
+    fn build_color_submenu(app: &AppHandle, lang: Language) -> Result<Submenu<Wry>> {
+        let entries = [
+            ClipboardMenuAction::PasteColorHex,
+            ClipboardMenuAction::PasteColorRgb,
+            ClipboardMenuAction::PasteColorCmyk,
+        ]
+        .iter()
+        .map(|action| {
+            MenuItem::with_id(
+                app,
+                action.id(),
+                action.label(lang, false, false, false),
+                true,
+                None::<&str>,
+            )
+            .with_context(|| format!("build color menu item {}", action.id()))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+        let refs: Vec<&dyn IsMenuItem<Wry>> = entries
+            .iter()
+            .map(|item| item as &dyn IsMenuItem<Wry>)
+            .collect();
+
+        let label = crate::i18n::clipboard_menu::label(
+            lang,
+            crate::i18n::keys::ClipboardMenuKey::PasteColorAs,
+        );
+        Submenu::with_items(app, label, true, &refs)
+            .context("build paste color submenu")
+            .map_err(Into::into)
+    }
+
     pub(super) fn handle_event(app: &AppHandle, menu_id: &str) {
         if !menu_id.starts_with(MENU_PREFIX) {
             return;
@@ -476,11 +576,12 @@ mod native {
 // 跨平台入口
 // ============================================================================
 
-/// setup 阶段调用：macOS 注册 muda 菜单状态；Windows 由 [`super::context_window::init`]
-/// 单独建窗，这里 no-op。
+/// 启动时注册 macOS 菜单状态或预热 Windows 的隐藏一级菜单。
 #[allow(unused_variables)]
 pub fn init(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "windows")]
+    super::context_window::warm_root(app);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     native::init(app);
 }
 
@@ -502,30 +603,38 @@ pub async fn popup_clipboard_item_menu(
             name: group.name,
         })
         .collect::<Vec<_>>();
+    let mut available_actions = input.available_actions;
+    if crate::device_transfer::has_peers(&app)
+        && !available_actions.contains(&ClipboardMenuAction::SendToDevice)
+    {
+        available_actions.push(ClipboardMenuAction::SendToDevice);
+    }
     let request = ClipboardItemMenuRequest {
         item_id: input.item_id,
-        available_actions: input.available_actions,
+        available_actions,
         groups,
         current_group_id: input.current_group_id,
         is_favorite: input.is_favorite,
         is_pinned: input.is_pinned,
         has_note: input.has_note,
+        #[cfg(target_os = "windows")]
+        position: input.position,
     };
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         native::popup(&app, request)
     }
 
     #[cfg(target_os = "windows")]
     {
-        super::context_window::show_for_clipboard_item(&app, &request)
+        super::context_window::show_for_clipboard_item(&app, &request).await
     }
 }
 
 /// 全局菜单事件分发入口（注册在 `on_menu_event` 上）。Windows 不经此路径。
 #[allow(unused_variables)]
 pub fn handle_menu_event(app: &AppHandle, menu_id: &str) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     native::handle_event(app, menu_id);
 }

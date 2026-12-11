@@ -5,28 +5,173 @@
 
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::storage::ImageStore;
 use super::watcher::CLIPBOARD_UPDATED_EVENT;
-use crate::db::items::cleanup_history;
-use crate::settings::{Retention, RetentionUnit, SettingsStore};
+use crate::core::{paths::StoragePaths, AppError, Result};
+use crate::db::items::{
+    self, cleanup_history, CleanupCandidates, CleanupOutcome, HistoryCleanupRule,
+};
+use crate::db::DatabaseState;
+use crate::i18n::commands::{label, Key};
+use crate::settings::{History, Retention, RetentionUnit, Settings, SettingsStore};
 
 /// 调度器检查设置与到期状态的频率；真正清理只在用户设置周期到期后执行。
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(60);
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HistoryLimitChange {
+    Retention(Retention),
+    MaxCount(u32),
+}
+
+impl HistoryLimitChange {
+    fn current(&self, history: &History) -> Self {
+        match self {
+            Self::Retention(_) => Self::Retention(history.retention.clone()),
+            Self::MaxCount(_) => Self::MaxCount(history.max_count),
+        }
+    }
+
+    fn patch(&self) -> Value {
+        json!({ "clipboard": { "history": self } })
+    }
+
+    /// 只有本次改动的一项可以触发立即清理；另一项仍按原来的调度运行。
+    fn tightening(&self, history: &History, at: DateTime<Utc>) -> Option<HistoryCleanupRule> {
+        match self {
+            Self::Retention(retention) => {
+                let cutoff = retention_cutoff(retention, at)?;
+                retention_cutoff(&history.retention, at)
+                    .is_none_or(|previous| cutoff > previous)
+                    .then_some(HistoryCleanupRule::OlderThan(cutoff))
+            }
+            Self::MaxCount(count) => (*count > 0
+                && (history.max_count == 0 || *count < history.max_count))
+                .then_some(HistoryCleanupRule::KeepLatest(*count)),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryCleanupPreview {
+    change: HistoryLimitChange,
+    previous: HistoryLimitChange,
+    checked_at: DateTime<Utc>,
+    candidates: CleanupCandidates,
+}
+
+/// 读取本次改动的候选集合及当前规则，由前端在需要时征询用户。
+pub(crate) async fn preview_limit(
+    app: &AppHandle,
+    change: HistoryLimitChange,
+) -> Result<HistoryCleanupPreview> {
+    let paths = app.state::<StoragePaths>();
+    let _guard = paths.switch_lock.lock().await;
+    let history = app.state::<SettingsStore>().snapshot().clipboard.history;
+    let checked_at = Utc::now();
+    let candidates = if let Some(rule) = change.tightening(&history, checked_at) {
+        let pool = app.state::<DatabaseState>().pool().await;
+        let mut connection = pool
+            .acquire()
+            .await
+            .context("failed to acquire history database")?;
+        items::preview_history_cleanup(&mut connection, rule).await?
+    } else {
+        CleanupCandidates::default()
+    };
+
+    Ok(HistoryCleanupPreview {
+        previous: change.current(&history),
+        change,
+        checked_at,
+        candidates,
+    })
+}
+
+/// 在同一写事务内核对候选集合并删除。规则或候选记录变化时要求重新预览。
+pub(crate) async fn apply_limit(
+    app: &AppHandle,
+    preview: HistoryCleanupPreview,
+) -> Result<Settings> {
+    let paths = app.state::<StoragePaths>();
+    let _guard = paths.switch_lock.lock().await;
+    let store = app.state::<SettingsStore>();
+    let before = store.snapshot();
+    let stale = || {
+        AppError::Clipboard(
+            label(before.appearance.language, Key::HistoryCleanupChanged).to_owned(),
+        )
+    };
+    if preview.change.current(&before.clipboard.history) != preview.previous
+        || preview.checked_at > Utc::now()
+    {
+        return Err(stale());
+    }
+
+    let Some(rule) = preview
+        .change
+        .tightening(&before.clipboard.history, preview.checked_at)
+    else {
+        let next = store.update(preview.change.patch())?;
+        crate::commands::emit_settings_updated(app, &next);
+        return Ok(next);
+    };
+
+    let pool = app.state::<DatabaseState>().pool().await;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .context("failed to begin history cleanup")?;
+    if items::preview_history_cleanup(&mut tx, rule).await? != preview.candidates {
+        return Err(stale());
+    }
+    let outcome = if preview.candidates.count == 0 {
+        CleanupOutcome::default()
+    } else {
+        items::delete_history_candidates(&mut tx, rule).await?
+    };
+
+    // 设置落盘失败时 SQLite 回滚；SQL 提交失败时还原刚才那一项设置。
+    let next = store.update(preview.change.patch())?;
+    if let Err(err) = tx.commit().await {
+        if let Err(rollback) = store.update(preview.previous.patch()) {
+            log::error!("restore history limit after cleanup failure: {rollback}");
+        }
+        return Err(anyhow::Error::new(err)
+            .context("failed to commit history cleanup")
+            .into());
+    }
+
+    if outcome.removed > 0 {
+        items::bump_write_epoch();
+        publish_cleanup(app, &outcome);
+    }
+    crate::commands::emit_settings_updated(app, &next);
+
+    Ok(next)
+}
+
 /// 启动历史清理后台任务：启动立即清理一次，之后按设置周期到点清理。
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        process_expired_once(&app).await;
         run_once(&app).await;
         let mut last_cleanup_at = Instant::now();
         let mut ticker = tokio::time::interval(SCHEDULER_TICK_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
 
         loop {
             ticker.tick().await;
+            process_expired_once(&app).await;
             let Some(interval) = cleanup_interval(&app) else {
                 continue;
             };
@@ -41,7 +186,34 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+async fn process_expired_once(app: &AppHandle) {
+    let paths = app.state::<StoragePaths>();
+    let _guard = paths.switch_lock.lock().await;
+    let pool = app.state::<DatabaseState>().pool().await;
+    match crate::db::recycle::process_expired(&pool).await {
+        Ok(outcome) if outcome.removed > 0 => {
+            remove_images(app, &outcome.image_files);
+            if let Err(err) = app.emit(
+                CLIPBOARD_UPDATED_EVENT,
+                json!({ "cleanup": outcome.removed }),
+            ) {
+                log::warn!("emit expiry event failed: {err}");
+            }
+        }
+        Ok(_) => {}
+        Err(err) => log::warn!("process expired items failed: {err}"),
+    }
+    if let Some(store) = app.try_state::<ImageStore>() {
+        if let Err(err) = crate::db::recycle::prune_recycle(&pool, &store).await {
+            log::warn!("prune recycle bin failed: {err}");
+        }
+    }
+}
+
+/// 按当前设置定期清理历史。
 async fn run_once(app: &AppHandle) {
+    let paths = app.state::<StoragePaths>();
+    let _guard = paths.switch_lock.lock().await;
     let history = match app.try_state::<SettingsStore>() {
         Some(store) => store.snapshot().clipboard.history,
         None => return,
@@ -54,20 +226,22 @@ async fn run_once(app: &AppHandle) {
         return;
     }
 
-    let pool = app.state::<crate::db::DatabaseState>().pool().await;
+    let pool = app.state::<DatabaseState>().pool().await;
     match cleanup_history(&pool, cutoff, max).await {
         Ok(outcome) if outcome.removed == 0 => {}
-        Ok(outcome) => {
-            remove_images(app, &outcome.image_files);
-            log::info!("history cleanup removed {} item(s)", outcome.removed);
-            if let Err(err) = app.emit(
-                CLIPBOARD_UPDATED_EVENT,
-                json!({ "cleanup": outcome.removed }),
-            ) {
-                log::warn!("emit cleanup event failed: {err}");
-            }
-        }
+        Ok(outcome) => publish_cleanup(app, &outcome),
         Err(err) => log::warn!("history cleanup failed: {err}"),
+    }
+}
+
+fn publish_cleanup(app: &AppHandle, outcome: &CleanupOutcome) {
+    remove_images(app, &outcome.image_files);
+    log::info!("history cleanup removed {} item(s)", outcome.removed);
+    if let Err(err) = app.emit(
+        CLIPBOARD_UPDATED_EVENT,
+        json!({ "cleanup": outcome.removed }),
+    ) {
+        log::warn!("emit cleanup event failed: {err}");
     }
 }
 
@@ -109,14 +283,16 @@ fn retention_cutoff(r: &Retention, now: DateTime<Utc>) -> Option<DateTime<Utc>> 
     if r.value == 0 {
         return None;
     }
-    let dur = match r.unit {
+    let hours_per_unit = match r.unit {
         RetentionUnit::Forever => return None,
-        RetentionUnit::Hours => ChronoDuration::hours(r.value as i64),
-        RetentionUnit::Days => ChronoDuration::days(r.value as i64),
-        RetentionUnit::Weeks => ChronoDuration::weeks(r.value as i64),
-        RetentionUnit::Months => ChronoDuration::days((r.value as i64) * 30),
+        RetentionUnit::Hours => 1,
+        RetentionUnit::Days => 24,
+        RetentionUnit::Weeks => 24 * 7,
+        RetentionUnit::Months => 24 * 30,
     };
-    Some(now - dur)
+    now.checked_sub_signed(ChronoDuration::try_hours(
+        i64::from(r.value) * hours_per_unit,
+    )?)
 }
 
 #[cfg(test)]
@@ -125,6 +301,44 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    #[test]
+    fn only_tightened_history_limit_can_clean_immediately() {
+        let retention = |value| Retention {
+            value,
+            unit: RetentionUnit::Days,
+        };
+        let current = History {
+            retention: retention(30),
+            max_count: 2,
+            cleanup_interval_hours: 0,
+        };
+        assert!(HistoryLimitChange::Retention(retention(60))
+            .tightening(&current, now())
+            .is_none());
+        assert!(HistoryLimitChange::MaxCount(5)
+            .tightening(&current, now())
+            .is_none());
+        assert!(HistoryLimitChange::MaxCount(0)
+            .tightening(&current, now())
+            .is_none());
+        assert!(matches!(
+            HistoryLimitChange::Retention(retention(7)).tightening(&current, now()),
+            Some(HistoryCleanupRule::OlderThan(_))
+        ));
+        assert!(matches!(
+            HistoryLimitChange::MaxCount(1).tightening(&current, now()),
+            Some(HistoryCleanupRule::KeepLatest(1))
+        ));
+        assert!(retention_cutoff(
+            &Retention {
+                value: u32::MAX,
+                unit: RetentionUnit::Months
+            },
+            now()
+        )
+        .is_none());
     }
 
     #[test]

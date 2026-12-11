@@ -2,12 +2,43 @@ import type { Event, UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useMount, useUnmount } from "ahooks";
 import { type ThemeConfig, theme } from "antd";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Theme as SettingsTheme } from "@/types/settings";
 import { log } from "@/utils/log";
 
 type ResolvedTheme = "light" | "dark";
 type NativeTheme = ResolvedTheme | null;
+
+const APP_THEMES = {
+  dark: {
+    algorithm: theme.darkAlgorithm,
+    token: {
+      colorBgContainer: "#1D2430",
+      colorBgElevated: "#1D2430",
+      colorBgLayout: "#141821",
+      colorLink: "#8BB6FF",
+      colorPrimary: "#3469D2",
+      colorPrimaryActive: "#2857B3",
+      colorPrimaryBg: "#233752",
+      colorPrimaryHover: "#3C71D9",
+      colorPrimaryText: "#8BB6FF",
+      colorText: "#E8EDF5",
+      colorTextSecondary: "#AAB6C7",
+    },
+  },
+  light: {
+    algorithm: theme.defaultAlgorithm,
+    token: {
+      colorBgContainer: "#FFFFFF",
+      colorBgElevated: "#FFFFFF",
+      colorBgLayout: "#F4F6FA",
+      colorPrimary: "#1760D5",
+      colorPrimaryBg: "#E8F0FF",
+      colorText: "#1B2535",
+      colorTextSecondary: "#526176",
+    },
+  },
+} satisfies Record<ResolvedTheme, ThemeConfig>;
 
 /**
  * 根据用户设置与系统偏好解析当前实际主题。
@@ -61,11 +92,6 @@ export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
   const themeMountedRef = useRef(false);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
   const resolvedTheme = resolveTheme(mode, systemTheme);
-  const algorithm =
-    resolvedTheme === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm;
-  const antdTheme = useMemo(() => {
-    return { algorithm };
-  }, [algorithm]);
 
   /**
    * 接收 Tauri 系统主题变化事件，驱动 `auto` 模式的实际主题。
@@ -148,5 +174,5 @@ export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
     };
   }, [mode]);
 
-  return antdTheme;
+  return APP_THEMES[resolvedTheme];
 };

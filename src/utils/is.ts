@@ -12,6 +12,9 @@ export const isMac = platform() === "macos";
  */
 export const isWin = platform() === "windows";
 
+/** 当前是否运行在 Linux 平台。 */
+export const isLinux = platform() === "linux";
+
 /**
  * 当前是否为 Vite dev 构建（开发模式）。生产构建为 false。
  */

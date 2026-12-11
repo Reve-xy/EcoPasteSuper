@@ -10,7 +10,7 @@ pub const WINDOW_OPEN_SELECTION_PRESERVE: &str = "preserve";
 pub const WINDOW_OPEN_SELECTION_ALL: &str = "all";
 pub const WINDOW_OPEN_GROUP_PREFIX: &str = "group:";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub general: General,
@@ -75,6 +75,7 @@ pub enum OnboardingLegacyImportType {
 pub struct Appearance {
     pub theme: Theme,
     pub language: Language,
+    pub reduce_motion: bool,
 }
 
 impl Default for Appearance {
@@ -82,6 +83,7 @@ impl Default for Appearance {
         Self {
             theme: Theme::Auto,
             language: Language::ZhCN,
+            reduce_motion: false,
         }
     }
 }
@@ -124,8 +126,12 @@ pub struct Shortcuts {
     pub open_clipboard: String,
     /// 全局：打开偏好设置窗口。
     pub open_preference: String,
+    /// 全局：把当前系统剪贴板粘贴为纯文本，空字符串表示未绑定。
+    pub paste_plain: String,
     /// 仅 Windows：用 Win+V 唤起剪贴板窗口，替代系统剪贴板历史面板。默认关闭。
     pub win_v: bool,
+    /// 按住修饰键时是否在列表项上显示快捷键角标。快捷键本身不受影响。
+    pub show_hints: bool,
 }
 
 impl Default for Shortcuts {
@@ -133,12 +139,14 @@ impl Default for Shortcuts {
         Self {
             open_clipboard: "Alt+C".into(),
             open_preference: "Alt+X".into(),
+            paste_plain: String::new(),
             win_v: false,
+            show_hints: true,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Clipboard {
     pub capture: Capture,
@@ -151,10 +159,39 @@ pub struct Clipboard {
     pub preview: Preview,
     pub feedback: Feedback,
     pub filters: Filters,
+    pub stats: Stats,
+}
+
+/// 使用统计（S01）：默认开启；关闭后停止新增（历史日桶保留）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Stats {
+    pub enabled: bool,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// OCR 引擎选择：本机系统引擎离线识别、图片不出本机；云端引擎上传图片换更高精度。
+/// 序列化为小写（`off` / `system` / `baidu` / `zhipu`），与前端设置项取值和迁移映射一致。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OcrProvider {
+    Off,
+    /// 系统自带引擎（Windows.Media.Ocr / macOS Vision）：免费、离线、开箱即用。
+    #[default]
+    System,
+    /// 百度智能云 OCR：需配置凭据，图片上传云端。
+    Baidu,
+    /// 智谱 GLM-4V-Flash：免费多模态模型，需 API Key，图片上传云端。
+    Zhipu,
 }
 
 /// 剪贴板内容类型采集开关。关闭后监听与手动读取都不入库对应类型。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Capture {
     pub text: bool,
@@ -162,10 +199,16 @@ pub struct Capture {
     pub rtf: bool,
     pub image: bool,
     pub files: bool,
+    /// 图片入库后的 OCR 引擎选择；识别文本供检索与展示。
+    pub ocr_provider: OcrProvider,
     /// 文本最大收录大小，单位 MB。`0` = 不限制。
     pub max_text_mb: u32,
     /// 图片最大收录大小，单位 MB。`0` = 不限制。
     pub max_image_mb: u32,
+    /// 单个文件的最大收录大小，单位 MB。目录不受限制，`0` 表示关闭限制。
+    pub max_file_mb: u32,
+    /// 复制文件时排除的扩展名，允许带点和复合扩展名。
+    pub excluded_file_extensions: Vec<String>,
     /// 剪贴板同时提供多种表示时的采集优先级。
     pub order: Vec<CaptureKind>,
 }
@@ -178,8 +221,11 @@ impl Default for Capture {
             rtf: true,
             image: true,
             files: true,
+            ocr_provider: OcrProvider::System,
             max_text_mb: 4,
             max_image_mb: 100,
+            max_file_mb: 0,
+            excluded_file_extensions: Vec::new(),
             order: CaptureKind::default_order(),
         }
     }
@@ -194,6 +240,11 @@ impl Capture {
     /// 返回图片最大收录字节数；`None` 表示不限制。
     pub fn max_image_bytes(&self) -> Option<u64> {
         mb_to_bytes(self.max_image_mb)
+    }
+
+    /// 返回单个文件的大小限制，`None` 表示不限制。
+    pub fn max_file_bytes(&self) -> Option<u64> {
+        mb_to_bytes(self.max_file_mb)
     }
 
     /// 返回去重且补齐缺失项后的采集顺序，避免配置文件里手改出重复项后影响读取。
@@ -225,13 +276,9 @@ impl Capture {
     }
 }
 
-/// 把用户设置的 MB 值转换为字节阈值；`0` 表示不限。
+/// 把用户设置的整数 MB 换算为字节，0 表示不限。
 fn mb_to_bytes(mb: u32) -> Option<u64> {
-    if mb == 0 {
-        return None;
-    }
-
-    Some(u64::from(mb) * 1024 * 1024)
+    (mb != 0).then(|| u64::from(mb) * 1_048_576)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -275,7 +322,35 @@ impl Default for Sensitive {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Filters {
+    #[serde(deserialize_with = "deserialize_excluded_apps")]
     pub excluded_app_ids: Vec<String>,
+}
+
+/// Older settings contain versioned executable paths. Normalize on read and preserve order.
+fn deserialize_excluded_apps<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<String>, D::Error> {
+    let mut ids = Vec::new();
+    for raw in Vec::<String>::deserialize(de)? {
+        let id = crate::db::apps::packaged_filter_id(&raw).unwrap_or(raw);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+impl Filters {
+    /// Match a real executable against the same stable identity shown in preferences.
+    pub fn excludes(&self, source_id: &str) -> bool {
+        if self.excluded_app_ids.is_empty() {
+            return false;
+        }
+        let family = crate::db::apps::packaged_filter_id(source_id);
+        self.excluded_app_ids
+            .iter()
+            .any(|id| id == family.as_deref().unwrap_or(source_id))
+    }
 }
 
 impl Default for Filters {
@@ -309,6 +384,35 @@ fn default_excluded_app_ids() -> Vec<String> {
     }
 }
 
+#[cfg(test)]
+mod capture_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn capture_limits_use_whole_megabytes() {
+        assert_eq!(mb_to_bytes(0), None);
+        assert_eq!(mb_to_bytes(1), Some(1_048_576));
+        assert_eq!(mb_to_bytes(u32::MAX), Some(u64::from(u32::MAX) * 1_048_576));
+        for value in [0.5, -1.0, 4_294_967_296.0] {
+            assert!(
+                serde_json::from_value::<Capture>(serde_json::json!({"maxFileMb": value})).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn old_exclusions_match_upgraded_windows_packages() {
+        let old = r"C:\Program Files\WindowsApps\OpenAI.ChatGPT_1.2.3.4_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+        let upgraded = old.replace("1.2.3.4", "2.0.0.0");
+        let filters: Filters =
+            serde_json::from_value(serde_json::json!({"excludedAppIds": [old, upgraded]})).unwrap();
+        assert_eq!(filters.excluded_app_ids.len(), 1);
+        assert!(filters.excludes(&upgraded));
+        assert!(!filters.excludes(&upgraded.replace("2p2nqsd0c76g0", "2p2nqsd0c76g1")));
+        assert!(!filters.excludes(r"C:\portable\ChatGPT.exe"));
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
@@ -337,6 +441,8 @@ pub struct Content {
     pub paste_plain: bool,
     /// 粘贴文件记录时，默认写入路径文本而不是文件本身。
     pub paste_files_as_path: bool,
+    /// 图片另存对话框的初始目录，空字符串使用系统下载目录。
+    pub image_save_directory: String,
     /// 鼠标悬停时显示原始内容预览（HTML/RTF 渲染前的原文）。
     pub show_original_preview: bool,
     /// 删除普通条目前是否需要二次确认；收藏 / 置顶条目由各自确认开关单独控制。
@@ -354,6 +460,8 @@ pub struct Content {
     pub auto_favorite: bool,
     /// 从历史中复制 / 粘贴时，是否刷新使用次数与 `updated_at`。
     pub update_on_reuse: bool,
+    /// 收藏分组启用拖拽手动排序。
+    pub favorite_manual_sort: bool,
     /// 历史列表默认排序，和 `ClipboardItemQuery.sort` 使用同一套契约字面量。
     pub sort: ClipboardItemSort,
     /// 列表项悬停操作按钮（仅保存已启用项，顺序按 `item_action_order` 过滤）。
@@ -371,6 +479,7 @@ impl Default for Content {
             copy_then_hide_window: false,
             paste_plain: false,
             paste_files_as_path: false,
+            image_save_directory: String::new(),
             show_original_preview: true,
             delete_confirm: true,
             delete_favorite_items: false,
@@ -380,6 +489,7 @@ impl Default for Content {
             delete_favorite_items_only_in_favorite_group: true,
             auto_favorite: false,
             update_on_reuse: false,
+            favorite_manual_sort: false,
             sort: ClipboardItemSort::UpdatedAt,
             item_actions: vec![
                 ItemAction::Copy,
@@ -415,6 +525,22 @@ pub struct Display {
     pub image_max_height: u16,
     /// 文件列表最多返回并显示的条目数。
     pub file_max_count: u8,
+    /// 主窗口分组栏的位置。
+    pub layout: DisplayLayout,
+    /// 代码条目在列表中启用语法高亮渲染。
+    pub code_highlight: bool,
+}
+
+/// 主窗口布局形态。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayLayout {
+    #[default]
+    Classic,
+    /// 已保存的 `sideNav` 继续使用左侧。
+    SideNav,
+    Right,
+    Bottom,
 }
 
 impl Default for Display {
@@ -423,6 +549,8 @@ impl Default for Display {
             text_max_lines: 3,
             image_max_height: 64,
             file_max_count: 3,
+            layout: DisplayLayout::Classic,
+            code_highlight: true,
         }
     }
 }

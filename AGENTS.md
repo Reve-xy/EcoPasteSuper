@@ -1,18 +1,19 @@
 # AGENTS.md
 
-> 本文件是本项目 AI 编码工具的**单一真相源**。其它工具入口若存在，只应引用本文件，不要重复维护规则。
-> 分阶段 backlog 已迁移到 `.trellis/tasks/`，每个任务的 PRD 与研究资料以 Trellis task 为准。
+项目开发的代码定位与验证见 [EcoPasteSuper Skill](skills/ecopaste-super/SKILL.md)。下列人工规范继续作为项目规则来源。
 
+> 本文件是本项目 AI 编码工具的**单一真相源**。其它工具入口若存在，只应引用本文件，不要重复维护规则。
+> 本项目不再使用 Trellis 工作流；本机保留的 Trellis 技能不能依赖已移除的 `.trellis/` 目录。
 EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 
 ## 快速原则
 
 - **Rust-First**：业务、系统能力、数据库与持久化优先放 Rust；前端只做展示与交互。
-- **仅支持 macOS + Windows**：不要新增 Linux 代码、依赖、构建产物或文档承诺。
+- **桌面平台**：支持 macOS、Windows 和 Linux X11 构建。平台专属能力按实测情况标注，Wayland 和 Linux 桌面集成单独验收。
 - **已发布版本按发布数据处理**：数据结构、配置格式、默认值和 migration 变更必须有明确迁移策略，不再直接覆盖已发布数据契约。
 - **主动演进当前项目**：实现新能力时以当前代码、产品需求和平台约束为准，把当前仓库作为唯一实现基线。
 - **尊重 dirty worktree**：不要回滚或覆盖非本轮改动；需要动到已修改文件时先读清楚。
-- **提交与推送分支策略**：需要推送代码且当前分支是 `master` 时，自动新建工作分支，在新分支提交并推送；当前分支不是 `master` 时，先询问用户是在当前分支提交并推送，还是新建分支后提交并推送。
+- **提交与推送分支策略**：所有提交聚合在 `master` 上，需要提交代码时直接在 `master` 上提交并推送，不新建、不切换工作分支。
 
 ## 技术栈
 
@@ -89,6 +90,8 @@ cargo clippy -- -D warnings
 cargo test
 ```
 
+常规本地测试复用同一个工作目录、Cargo `target` 目录和构建配置。确需隔离的依赖试验或发布验证可使用独立构建目录，同一轮复测继续复用该目录。
+
 ## Rust 约定
 
 - 命令与仓储函数使用 `async`，返回 `Result<T, AppError>`；`AppError` 序列化为 `{ kind, message }`。
@@ -101,7 +104,7 @@ cargo test
 - 改 schema 时同步检查所有 `SELECT`、`INSERT`、`UPDATE`、`bind`、测试结构体字面量；`query_as` 字段不匹配可能表现为 UI 空结果。
 - 表必须有 `created_at` / `updated_at`，类型 `TEXT NOT NULL`；剪贴板 `updated_at` 表示内容重新使用时间，收藏、置顶、备注等元数据更新不要刷新它。
 - `commands/` 保持薄层：参数校验 + 调用下层模块，不写业务逻辑。
-- 平台代码用 `#[cfg(target_os = "macos")]` / `#[cfg(target_os = "windows")]` 隔离；新增能力两端同步实现，或显式标注 TODO。
+- 平台代码用 `#[cfg(target_os = "...")]` 隔离；平台差异或未实现的桌面能力在代码和文档中明确。
 
 ## 前端约定
 
@@ -156,27 +159,3 @@ cargo test
 - Ant Design v6：<https://ant.design/components/overview-cn> · <https://ant.design/docs/react/customize-theme-cn>
 - UnoCSS：<https://unocss.dev/> · <https://unocss.dev/presets/wind4>
 - Tauri v2：<https://tauri.app/llms-full.txt>
-
-<!-- TRELLIS:START -->
-
-# Trellis Instructions
-
-These instructions are for AI assistants working in this project.
-
-This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
-
-- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
-- `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
-- `.trellis/workspace/` — per-developer journals and session traces
-- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
-
-If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
-
-If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
-
-- `.agents/skills/` — reusable Trellis skills
-- `.codex/agents/` — optional custom subagents
-
-Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
-
-<!-- TRELLIS:END -->

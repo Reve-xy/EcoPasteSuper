@@ -1,8 +1,14 @@
+import { useMount } from "ahooks";
 import type { FC } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
-import { finishOnboarding, setOnboardingStep } from "@/commands";
+import {
+  detectLegacyData,
+  finishOnboarding,
+  type OnboardingLegacyDataDetection,
+  setOnboardingStep,
+} from "@/commands";
 import { settingsState } from "@/stores/settings";
 import OnboardingActions from "./components/OnboardingActions";
 import OnboardingShell from "./components/OnboardingShell";
@@ -10,6 +16,9 @@ import { ONBOARDING_STEPS } from "./steps";
 import type { OnboardingStepActions } from "./types";
 
 const LAST_STEP_INDEX = ONBOARDING_STEPS.length - 1;
+const LEGACY_STEP_INDEX = ONBOARDING_STEPS.findIndex((step) => {
+  return step.id === "legacyImport";
+});
 
 const Onboarding: FC = () => {
   const { t } = useTranslation("onboarding");
@@ -23,13 +32,36 @@ const Onboarding: FC = () => {
     null,
   );
   const [finishLoading, setFinishLoading] = useState(false);
+  const [legacyDetection, setLegacyDetection] =
+    useState<OnboardingLegacyDataDetection | null>(null);
 
   useEffect(() => {
     setActiveIndex(clampStepIndex(settings.onboarding.lastStep));
   }, [settings.onboarding.lastStep]);
 
+  /** 检测旧版数据，决定「旧版数据」这一步是否出现在流程里。 */
+  const loadLegacyDetection = async () => {
+    try {
+      setLegacyDetection(await detectLegacyData());
+    } catch {
+      // 检测失败时保留迁移入口，走到该步骤时会重新检测。
+    }
+  };
+
+  // 打开引导就检测，而不是走到迁移步骤才检测：没有旧数据时该步骤被跳过、总数少一步，
+  // 晚检测会让进度分母在流程中途从 n/6 变成 n/5。
+  useMount(() => {
+    void loadLegacyDetection();
+  });
+
   const currentStep = ONBOARDING_STEPS[activeIndex] ?? ONBOARDING_STEPS[0];
   const StepComponent = currentStep.component;
+  const visibleSteps =
+    legacyDetection?.found === false && activeIndex !== LEGACY_STEP_INDEX
+      ? ONBOARDING_STEPS.filter((step) => {
+          return step.id !== "legacyImport";
+        })
+      : ONBOARDING_STEPS;
   const isFirstStep = activeIndex === 0;
   const isLastStep = activeIndex === LAST_STEP_INDEX;
   const nextText = isFirstStep
@@ -38,11 +70,26 @@ const Onboarding: FC = () => {
       ? t("actions.finish")
       : t("actions.next");
 
+  /** 保留已保存的步骤编号，在跨过旧版迁移步骤前按需检查。 */
   const moveToStep = async (nextIndex: number) => {
-    const normalizedIndex = clampStepIndex(nextIndex);
+    let normalizedIndex = clampStepIndex(nextIndex);
     const direction = normalizedIndex >= activeIndex ? 1 : -1;
 
     setTransitionDirection(direction);
+
+    if (normalizedIndex === LEGACY_STEP_INDEX) {
+      let detection = legacyDetection;
+      if (!detection) {
+        try {
+          detection = await detectLegacyData();
+          setLegacyDetection(detection);
+        } catch {
+          // 保留迁移入口，检测失败由命令层提示，用户可重试。
+        }
+      }
+
+      if (detection?.found === false) normalizedIndex += direction;
+    }
 
     await setOnboardingStep(normalizedIndex);
     setActiveIndex(normalizedIndex);
@@ -103,12 +150,13 @@ const Onboarding: FC = () => {
           showBack={!isFirstStep}
         />
       }
-      activeIndex={activeIndex}
+      activeIndex={visibleSteps.indexOf(currentStep)}
       activeStepId={currentStep.id}
       direction={transitionDirection}
-      steps={ONBOARDING_STEPS}
+      steps={visibleSteps}
     >
       <StepComponent
+        legacyDetection={legacyDetection ?? void 0}
         onActionLoadingChange={setActionLoading}
         onActionsChange={setStepActions}
         requestNext={handleNextStep}
@@ -120,5 +168,7 @@ const Onboarding: FC = () => {
 export default Onboarding;
 
 function clampStepIndex(step: number) {
-  return Math.max(0, Math.min(step, LAST_STEP_INDEX));
+  return Number.isInteger(step)
+    ? Math.max(0, Math.min(step, LAST_STEP_INDEX))
+    : 0;
 }

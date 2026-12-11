@@ -41,13 +41,11 @@ impl AppIconStore {
     }
 
     /// 重新绑定到当前真实数据根；数据目录热迁移后由存储命令调用。
-    pub fn rebase(&self, app: &AppHandle) -> Result<()> {
-        let next = crate::core::paths::resources_dir(app)?.join(APP_ICONS_DIR);
+    pub(crate) fn rebase(&self, resources_dir: &Path) {
         *self
             .root
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
-        Ok(())
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = resources_dir.join(APP_ICONS_DIR);
     }
 
     /// 落盘 PNG 字节，返回入库用文件名 `<hash>.png`。已存在则跳过写入（幂等）。

@@ -23,15 +23,15 @@
       }
     },
     "description": "关键设置已经准备好，接下来就可以开始记录、搜索和复用复制过的内容。",
-    "logoAlt": "EcoPaste 图标",
-    "title": "开始使用 EcoPaste"
+    "logoAlt": "EcoPasteSuper 图标",
+    "title": "开始使用 EcoPasteSuper"
   },
   "ignoreApps": {
     "description": "选择不需要记录的来源应用，密码管理器、密钥工具或临时窗口都可以放到忽略列表；右侧列表中的应用不会被写入剪贴板历史。",
     "title": "设置忽略应用"
   },
   "legacyImport": {
-    "cardDescription": "EcoPaste 会只读扫描旧版默认数据目录，并尝试跟随旧版配置中的自定义存储目录；不会修改旧目录或导入任何内容。",
+    "cardDescription": "EcoPasteSuper 会只读扫描旧版默认数据目录，并尝试跟随旧版配置中的自定义存储目录；不会修改旧目录或导入任何内容。",
     "cardTitle": "旧版数据检测",
     "description": "只保留导入决策需要的最少信息，并按需选择导入普通条目或收藏条目。",
     "detecting": "正在检测旧版数据...",
@@ -57,9 +57,10 @@
   },
   "permissions": {
     "description": {
-      "macos": "EcoPaste 在 macOS 上需要辅助功能和完全磁盘访问权限来完成核心工作流。",
-      "windows": "EcoPaste 在 Windows 上需要管理员权限启动来完成部分系统级工作流。"
+      "macos": "辅助功能权限用于把内容粘贴到其他应用。完全磁盘访问仅在读取受保护的文件位置时需要。可以先跳过，之后在偏好设置的「权限」里开启。",
+      "windows": "普通权限即可记录、搜索和复用剪贴板。仅在需要与以管理员身份运行的应用交互时，再启用管理员权限启动。"
     },
+    "optionalTitle": "可选的管理员权限",
     "title": "开启必要权限"
   },
   "shortcuts": {
@@ -76,21 +77,12 @@
   },
   "welcome": {
     "description": "跨平台剪贴板管理器，帮你更快搜索、整理和复用复制过的内容。",
-    "features": {
-      "capture": {
-        "description": "自动收录文本、图片和文件记录，重要内容不用再反复复制。",
-        "title": "自动记录"
-      },
-      "reuse": {
-        "description": "通过快捷键、预览和快速操作，把常用内容直接送回当前工作流。",
-        "title": "高效复用"
-      },
-      "search": {
-        "description": "按关键词、类型和来源快速定位历史记录。",
-        "title": "即时搜索"
-      }
-    },
-    "logoAlt": "EcoPaste 图标",
-    "title": "欢迎使用 EcoPaste"
+    "logoAlt": "EcoPasteSuper 图标",
+    "openHistory": "打开历史",
+    "practiceSample": "我的第一条剪贴板记录",
+    "practiceTitle": "试着找回刚复制的文字",
+    "practiceWithoutShortcut": "选中并复制下方示例，点击「打开历史」，再搜索「第一条」。",
+    "practiceWithShortcut": "选中并复制下方示例，按 {{shortcut}} 打开历史，再搜索「第一条」。",
+    "title": "欢迎使用 EcoPasteSuper"
   }
 }

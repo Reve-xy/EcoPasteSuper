@@ -9,7 +9,6 @@ import {
   translatePreferenceTab,
 } from "../utils/preferenceI18n";
 import type { PreferenceSearchResult } from "../utils/preferenceSearch";
-import PreferenceCountTag from "./PreferenceCountTag";
 import PreferenceSearchResults from "./PreferenceSearchResults";
 
 interface PreferenceHeaderProps {
@@ -18,7 +17,6 @@ interface PreferenceHeaderProps {
   searchQuery: string;
   searchResults: PreferenceSearchResult[];
   shouldReduceMotion: boolean;
-  totalSettings: number;
   onPickSearchResult: (result: PreferenceSearchResult) => void;
   onSearchChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onSectionSelect: (sectionId: string) => void;
@@ -35,7 +33,6 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
     searchQuery,
     searchResults,
     shouldReduceMotion,
-    totalSettings,
     onPickSearchResult,
     onSearchChange,
     onSectionSelect,
@@ -43,14 +40,14 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
 
   return (
     <header
-      className="shrink-0 border-ant-border-secondary border-b bg-ant-container px-6 pt-4 pb-2"
+      className="shrink-0 border-ant-border-secondary border-b bg-ant-container px-6 py-2.5"
       data-tauri-drag-region
     >
       <div
         className="flex items-center justify-between gap-5"
         data-tauri-drag-region
       >
-        <div className="min-w-0">
+        <div className="shrink-0">
           <h1 className="m-0 flex items-center gap-2 font-semibold text-ant-text text-lg leading-snug">
             <i
               aria-hidden="true"
@@ -65,10 +62,12 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
           </h1>
         </div>
 
-        <div className="flex shrink-0 items-center">
-          <div className="relative z-3 w-64">
+        {/* 窗口很窄时让搜索框收缩、标题保持完整 */}
+        <div className="flex min-w-0 items-center">
+          <div className="relative z-3 w-64 max-w-full">
             <Input
               allowClear
+              aria-label={t("preferences:search.placeholder")}
               autoCapitalize="off"
               autoCorrect="off"
               className="border-ant-border-secondary bg-ant-fill-quaternary text-ant-text"
@@ -94,12 +93,13 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
         </div>
       </div>
 
-      <SectionTabs
-        activeSectionId={activeSectionId}
-        onSectionSelect={onSectionSelect}
-        sections={activeTab.sections}
-        totalSettings={totalSettings}
-      />
+      {activeTab.sections.length > 1 ? (
+        <SectionTabs
+          activeSectionId={activeSectionId}
+          onSectionSelect={onSectionSelect}
+          sections={activeTab.sections}
+        />
+      ) : null}
     </header>
   );
 };
@@ -107,7 +107,6 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
 interface SectionTabsProps {
   activeSectionId: string;
   sections: PreferenceSection[];
-  totalSettings: number;
   onSectionSelect: (sectionId: string) => void;
 }
 
@@ -115,11 +114,15 @@ interface SectionTabsProps {
  * 偏好页二级分组导航，紧贴标题栏用于快速切换当前分类。
  */
 const SectionTabs: FC<SectionTabsProps> = (props) => {
-  const { t } = useTranslation(["preferences", "common"]);
-  const { activeSectionId, sections, totalSettings, onSectionSelect } = props;
+  const { t } = useTranslation("preferences");
+  const { activeSectionId, sections, onSectionSelect } = props;
 
   return (
-    <div className="mt-3 flex items-center gap-3" data-tauri-drag-region>
+    // 英文的分组页签很长（界面分类 5 个页签），窄窗口下横向滚动而不是被裁掉；滚动条本身隐藏。
+    <div
+      className="mt-1.5 flex items-center gap-3 overflow-x-auto [scrollbar-width:none]"
+      data-tauri-drag-region
+    >
       {sections.map((section) => {
         const selected = section.id === activeSectionId;
         const handleClick = () => {
@@ -128,6 +131,7 @@ const SectionTabs: FC<SectionTabsProps> = (props) => {
 
         return (
           <button
+            aria-current={selected ? "location" : void 0}
             className={cn(
               "relative h-7.5 cursor-pointer whitespace-nowrap border-0 bg-transparent px-0.5 font-medium text-sm transition-colors focus-visible:ring-1 focus-visible:ring-ant-primary motion-reduce:transition-none",
               selected
@@ -148,10 +152,6 @@ const SectionTabs: FC<SectionTabsProps> = (props) => {
           </button>
         );
       })}
-
-      <PreferenceCountTag className="ml-auto">
-        {t("common:units.settings", { count: totalSettings })}
-      </PreferenceCountTag>
     </div>
   );
 };

@@ -12,6 +12,7 @@ import { log } from "@/utils/log";
 interface LanguageSwitcherProps {
   className?: string;
   disabled?: boolean;
+  labelledBy?: string;
   size?: SelectProps["size"];
   value?: Language;
   onChange?: (language: Language) => Promise<void> | void;
@@ -108,7 +109,7 @@ interface LanguageSelectProps
 }
 
 const LanguageSelect: FC<LanguageSelectProps> = (props) => {
-  const { className, disabled, size, t, value, onChange } = props;
+  const { className, disabled, labelledBy, size, t, value, onChange } = props;
   const options = LANGUAGE_OPTIONS.map((option) => {
     return {
       label: t(`schema.settings.appearance.language.options.${option.value}`),
@@ -118,6 +119,10 @@ const LanguageSelect: FC<LanguageSelectProps> = (props) => {
 
   return (
     <Select<Language>
+      aria-label={
+        labelledBy ? void 0 : t("schema.settings.appearance.language.title")
+      }
+      aria-labelledby={labelledBy}
       className={className}
       disabled={disabled}
       onChange={onChange}

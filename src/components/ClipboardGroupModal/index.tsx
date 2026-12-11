@@ -1,5 +1,5 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Form, type GetRef, Input, Modal } from "antd";
+import { Form, type GetRef, Input, InputNumber, Modal } from "antd";
 import type { FC, MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -39,6 +39,7 @@ type InputRef = GetRef<typeof Input>;
 interface ClipboardGroupFormValues {
   icon: ClipboardGroupIconValue;
   name: string;
+  retentionDays: number | null;
 }
 
 interface ClipboardGroupModalProps {
@@ -65,6 +66,7 @@ const buildInitialValues = (
   return {
     icon: group?.icon ?? DEFAULT_GROUP_ICON,
     name: group?.name ?? "",
+    retentionDays: group?.retentionDays ?? null,
   };
 };
 
@@ -110,6 +112,7 @@ const ClipboardGroupModal: FC<ClipboardGroupModalProps> = (props) => {
         icon: values.icon,
         isHidden: group?.isHidden ?? false,
         name: values.name,
+        retentionDays: values.retentionDays ?? null,
       });
     } finally {
       setSubmitting(false);
@@ -183,6 +186,20 @@ const ClipboardGroupModal: FC<ClipboardGroupModalProps> = (props) => {
             maxLength={32}
             placeholder={t("clipboard:groups.namePlaceholder")}
             ref={nameInputRef}
+          />
+        </Form.Item>
+
+        <Form.Item
+          extra={t("clipboard:groups.retentionDescription")}
+          label={t("clipboard:groups.retentionDays")}
+          name="retentionDays"
+        >
+          <InputNumber
+            className="w-full"
+            max={36500}
+            min={0}
+            placeholder={t("clipboard:groups.retentionInherit")}
+            precision={0}
           />
         </Form.Item>
 

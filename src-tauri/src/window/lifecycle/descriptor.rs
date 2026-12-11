@@ -15,14 +15,13 @@ use crate::core::Result;
 
 #[cfg(target_os = "windows")]
 use crate::menu::context_window::{
-    build_context_menu_window, build_context_submenu_window, CONTEXT_MENU_WINDOW_LABEL,
-    CONTEXT_SUBMENU_WINDOW_LABEL,
+    build_context_submenu_window, CONTEXT_MENU_WINDOW_LABEL, CONTEXT_SUBMENU_WINDOW_LABEL,
 };
 
 /// 窗口保留 / 销毁策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetainPolicy {
-    /// 永久保留实例，隐藏后不销毁（main）。
+    /// 永久保留实例，隐藏后不销毁（剪贴板和 Windows 一级菜单）。
     Permanent,
     /// 隐藏空闲超过用户设置秒数后销毁 WebView，打开时重建。
     DestroyWhenIdle,
@@ -88,8 +87,8 @@ static DESCRIPTORS: &[WindowDescriptor] = &[
     WindowDescriptor {
         label: CONTEXT_MENU_WINDOW_LABEL,
         emits_lifecycle: true,
-        retain_policy: RetainPolicy::DestroyWhenIdle,
-        build: Some(build_context_menu_window),
+        retain_policy: RetainPolicy::Permanent,
+        build: None,
     },
     #[cfg(target_os = "windows")]
     WindowDescriptor {

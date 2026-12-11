@@ -19,23 +19,26 @@ import type { Settings, SettingsPatch } from "@/types/settings";
  * 因此 `updateSettings` 本身不修改 `settingsState`——发起方也通过事件回灌，保证
  * 多窗口取到的镜像永远等于 Rust 的最新快照，避免本地乐观更新引发漂移。
  *
- * 字面量初值仅为占位；组件层通过 `use(settingsReady)` 挂起到首屏快照灌入后才会读取。
+ * 字面量初值仅为占位；窗口入口通过 `settingsReady` 等待首屏快照灌入后才挂载组件。
  */
 export const settingsState = proxy<Settings>({} as Settings);
 
 /**
  * 启动期一次性初始化：订阅 Rust 广播 + 拉取首屏快照。
- * 模块导入即开跑，由 React `use(settingsReady)` 在 Suspense 中等待完成。
+ * 模块导入即开跑，由窗口入口`settingsReady` 等待完成。
  * 每个 webview 加载本模块一次，因此事件订阅天然单例。
  */
 export const settingsReady: Promise<void> = (async () => {
+  let receivedUpdate = false;
   await listen<Settings>(TAURI_EVENT.SETTINGS_UPDATED, (event) => {
+    receivedUpdate = true;
     Object.assign(settingsState, event.payload);
   });
 
   const initial = await getSettings();
 
-  Object.assign(settingsState, initial);
+  // A save in another window can arrive while the initial snapshot is in flight.
+  if (!receivedUpdate) Object.assign(settingsState, initial);
 })();
 
 /**

@@ -4,16 +4,18 @@
 //! 菜单 owner 拉到前台，会把用户原本聚焦的目标 App（资源管理器重命名编辑框、
 //! 浏览器地址栏 IME 等）挤掉焦点。本窗口不抢焦，跟剪贴板窗口一样隐形挂在桌面上。
 //!
-//! - 首次右键 / 悬停二级菜单时按需建窗；右键时 `set_size + set_position + emit + show`。
+//! - 启动时预热并保留一级菜单。二级菜单按需创建，轻量模式可回收。前端渲染当前请求后才显示菜单窗。
 //! - 外部点击关闭：复用 [`crate::mouse`] 的全局鼠标钩子，菜单可见且光标在矩形外
 //!   即 hide（不用轮询）。
 //! - 菜单项点击：前端直接 emit `clipboard://menu-action` 给剪贴板窗口，业务派发与
 //!   macOS 路径走同一套。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    WebviewUrl, WebviewWindowBuilder,
 };
 
 use crate::commands::{
@@ -31,7 +33,7 @@ use super::clipboard_item::{
 pub const CONTEXT_MENU_WINDOW_LABEL: &str = "context-menu";
 pub const CONTEXT_SUBMENU_WINDOW_LABEL: &str = "context-submenu";
 
-/// 前端订阅事件：菜单窗收到后渲染并 `show`。
+/// 菜单窗订阅载荷，渲染完成后确认当前请求。
 const CONTEXT_MENU_SHOW_EVENT: &str = "context-menu://show";
 const CONTEXT_SUBMENU_SHOW_EVENT: &str = "context-submenu://show";
 
@@ -46,16 +48,30 @@ const SURFACE_BORDER: u32 = 2;
 const SUBMENU_GAP: u32 = 4;
 
 static CONTEXT_BUILD_LOCK: Mutex<()> = Mutex::new(());
+static MENU_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+static SUBMENU_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 static CONTEXT_MENU_PAYLOAD: LazyLock<Mutex<Option<ContextMenuShowPayload>>> =
     LazyLock::new(|| Mutex::new(None));
 static CONTEXT_SUBMENU_PAYLOAD: LazyLock<Mutex<Option<ShowContextSubmenuInput>>> =
     LazyLock::new(|| Mutex::new(None));
 
-/// setup 阶段初始化 Windows 自定义右键菜单模块。
-///
-/// 菜单窗口改为按需创建，避免应用启动时加载隐藏 WebView。
-pub fn init(app: &AppHandle) {
-    let _ = app;
+/// 在后台预建一级菜单并保留，使首次右击与之后的右击复用同一 WebView。
+pub fn warm_root(app: &AppHandle) {
+    static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if app.get_webview_window(CONTEXT_MENU_WINDOW_LABEL).is_some()
+        || WARMING.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(err) = build_context_menu_window(&app) {
+            log::warn!("warm context menu failed: {err}");
+        } else if !is_visible(&app) {
+            lifecycle::on_hidden(&app, CONTEXT_MENU_WINDOW_LABEL, "menu-preload");
+        }
+        WARMING.store(false, Ordering::Release);
+    });
 }
 
 /// 按需重建一级右键菜单窗口。
@@ -98,7 +114,7 @@ fn build_menu_window(
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .inner_size(width as f64, height as f64)
         .decorations(false)
         .transparent(true)
@@ -109,16 +125,21 @@ fn build_menu_window(
         .focusable(false)
         .visible(false)
         .skip_taskbar(true)
-        .drag_and_drop(false)
+        .drag_and_drop(false);
+
+    #[cfg(target_os = "windows")]
+    let builder =
+        builder.additional_browser_args(crate::core::windows_args::ADDITIONAL_BROWSER_ARGS);
+
+    builder
         .build()
         .map_err(|err| AppError::Other(anyhow::anyhow!("build {label} window: {err}")))?;
 
     Ok(())
 }
 
-/// 在当前光标处弹出列表项右键菜单。算好 size + position → `set_size`
-/// → `set_position` → emit 数据 → `show`。
-pub(super) fn show_for_clipboard_item(
+/// 在光标处定位菜单窗并发送载荷。窗口在前端确认本次请求已渲染后显示。
+pub(super) async fn show_for_clipboard_item(
     app: &AppHandle,
     request: &ClipboardItemMenuRequest,
 ) -> Result<()> {
@@ -136,14 +157,15 @@ pub(super) fn show_for_clipboard_item(
         return Ok(());
     }
 
+    let request_id = MENU_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
     let (width, height) = compute_size(&groups);
     let payload = ContextMenuShowPayload {
+        request_id,
         item_id: request.item_id.clone(),
         is_favorite: request.is_favorite,
         is_pinned: request.is_pinned,
         groups,
     };
-    set_context_menu_payload(Some(payload.clone()));
 
     hide_submenu(app);
     build_context_menu_window(app)?;
@@ -151,36 +173,36 @@ pub(super) fn show_for_clipboard_item(
     let window = app
         .get_webview_window(CONTEXT_MENU_WINDOW_LABEL)
         .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-menu window missing")))?;
+    crate::window::wait_for_webview_usable(&window).await?;
+    if MENU_REQUEST_ID.load(Ordering::SeqCst) != request_id {
+        return Ok(());
+    }
 
-    let (x, y) = compute_position(&window, width, height)?;
-
+    let (position, size) = root_menu_bounds(&window, request.position, width, height)?;
     window
-        .set_size(LogicalSize::new(width as f64, height as f64))
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_size: {err}")))?;
-    window
-        .set_position(LogicalPosition::new(x as f64, y as f64))
+        .set_position(position)
         .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_position: {err}")))?;
+    window
+        .set_size(size)
+        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_size: {err}")))?;
 
+    set_context_menu_payload(Some(payload.clone()));
     window
         .emit(CONTEXT_MENU_SHOW_EVENT, payload)
         .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu emit show: {err}")))?;
-    window
-        .show()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu show: {err}")))?;
-    lifecycle::on_shown(app, CONTEXT_MENU_WINDOW_LABEL);
-
     Ok(())
 }
 
 /// 根据一级菜单项矩形显示二级菜单窗口。
-pub fn show_submenu(app: &AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
+pub async fn show_submenu(app: &AppHandle, mut input: ShowContextSubmenuInput) -> Result<()> {
     if input.groups.is_empty() {
         hide_submenu(app);
 
         return Ok(());
     }
 
-    set_context_submenu_payload(Some(input.clone()));
+    let request_id = SUBMENU_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
+    input.request_id = request_id;
     build_context_submenu_window(app)?;
 
     let root = app
@@ -189,6 +211,10 @@ pub fn show_submenu(app: &AppHandle, input: ShowContextSubmenuInput) -> Result<(
     let submenu = app
         .get_webview_window(CONTEXT_SUBMENU_WINDOW_LABEL)
         .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-submenu window missing")))?;
+    crate::window::wait_for_webview_usable(&submenu).await?;
+    if SUBMENU_REQUEST_ID.load(Ordering::SeqCst) != request_id {
+        return Ok(());
+    }
 
     let (width, height) = compute_submenu_size(input.groups.len() as u32);
     let (x, y) = compute_submenu_position(&root, &input.anchor, width, height)?;
@@ -200,15 +226,32 @@ pub fn show_submenu(app: &AppHandle, input: ShowContextSubmenuInput) -> Result<(
         .set_position(LogicalPosition::new(x as f64, y as f64))
         .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu set_position: {err}")))?;
 
+    set_context_submenu_payload(Some(input.clone()));
     submenu
         .emit(CONTEXT_SUBMENU_SHOW_EVENT, input)
         .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu emit show: {err}")))?;
-    submenu
-        .show()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu show: {err}")))?;
-    lifecycle::on_shown(app, CONTEXT_SUBMENU_WINDOW_LABEL);
-
     Ok(())
+}
+
+/// A late acknowledgement from a hidden or superseded menu must never reopen it.
+pub fn show_rendered(window: &tauri::WebviewWindow, request_id: u64) -> Result<()> {
+    let current = match window.label() {
+        CONTEXT_MENU_WINDOW_LABEL => &MENU_REQUEST_ID,
+        CONTEXT_SUBMENU_WINDOW_LABEL => &SUBMENU_REQUEST_ID,
+        _ => return Ok(()),
+    };
+    let window = window.clone();
+    let app = window.app_handle().clone();
+    app.run_on_main_thread(move || {
+        if request_id == 0 || current.load(Ordering::SeqCst) != request_id {
+            return;
+        }
+        match window.show() {
+            Ok(()) => lifecycle::on_shown(window.app_handle(), window.label()),
+            Err(err) => log::warn!("show rendered menu: {err}"),
+        }
+    })
+    .map_err(|err| anyhow::anyhow!(err).into())
 }
 
 fn build_groups(
@@ -282,35 +325,47 @@ fn add_surface_border(width: u32, height: u32) -> (u32, u32) {
     (width, height + SURFACE_BORDER)
 }
 
-/// 取光标所在显示器，把菜单矩形 clamp 在显示器内（鼠标处尽量为菜单左上角，
-/// 右 / 下越界时翻到屏幕另一边）。返回 logical 坐标。
-fn compute_position(window: &tauri::WebviewWindow, width: u32, height: u32) -> Result<(i32, i32)> {
-    let cursor = window
-        .cursor_position()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("cursor_position: {err}")))?;
-    let scale = window
-        .scale_factor()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("scale_factor: {err}")))?;
-    let monitor = window
-        .monitor_from_point(cursor.x, cursor.y)
-        .map_err(|err| AppError::Other(anyhow::anyhow!("monitor_from_point: {err}")))?
-        .ok_or_else(|| AppError::Other(anyhow::anyhow!("no monitor under cursor")))?;
-
-    let cx = (cursor.x / scale) as i32;
-    let cy = (cursor.y / scale) as i32;
-    let mon_x = (monitor.position().x as f64 / scale) as i32;
-    let mon_y = (monitor.position().y as f64 / scale) as i32;
-    let mon_w = (monitor.size().width as f64 / scale) as i32;
-    let mon_h = (monitor.size().height as f64 / scale) as i32;
-
-    let max_x = mon_x + mon_w - width as i32;
-    let max_y = mon_y + mon_h - height as i32;
-
-    // 右 / 下越界时翻到光标左 / 上侧，避免菜单贴边裁切。
-    let x = if cx > max_x { cx - width as i32 } else { cx }.clamp(mon_x, max_x.max(mon_x));
-    let y = if cy > max_y { cy - height as i32 } else { cy }.clamp(mon_y, max_y.max(mon_y));
-
-    Ok((x, y))
+/// 右击坐标相对历史窗口客户区。用目标显示器的 DPI 计算物理矩形，冷启动时鼠标移动也不影响落点。
+fn root_menu_bounds(
+    menu: &tauri::WebviewWindow,
+    position: Option<LogicalPosition<f64>>,
+    width: u32,
+    height: u32,
+) -> Result<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let history = menu
+        .app_handle()
+        .get_webview_window(crate::window::CLIPBOARD_WINDOW_LABEL);
+    let point = match (position, history) {
+        (Some(anchor), Some(history)) => {
+            let origin = history.inner_position().map_err(anyhow::Error::from)?;
+            let scale = history.scale_factor().map_err(anyhow::Error::from)?;
+            PhysicalPosition::new(
+                f64::from(origin.x) + anchor.x * scale,
+                f64::from(origin.y) + anchor.y * scale,
+            )
+        }
+        _ => menu.cursor_position().map_err(anyhow::Error::from)?,
+    };
+    let monitor = menu
+        .monitor_from_point(point.x, point.y)
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| anyhow::anyhow!("no monitor at the clipboard menu position"))?;
+    let size = LogicalSize::new(width, height).to_physical::<u32>(monitor.scale_factor());
+    let origin = monitor.position();
+    let bounds = monitor.size();
+    let fit = |pointer: f64, start: i32, available: u32, menu_size: u32| {
+        let pointer = pointer.round() as i32;
+        let last = start + available.saturating_sub(menu_size) as i32;
+        let preferred = if pointer > last {
+            pointer - menu_size as i32
+        } else {
+            pointer
+        };
+        preferred.clamp(start, last)
+    };
+    let x = fit(point.x, origin.x, bounds.width, size.width);
+    let y = fit(point.y, origin.y, bounds.height, size.height);
+    Ok((PhysicalPosition::new(x, y), size))
 }
 
 fn compute_submenu_position(
@@ -439,6 +494,8 @@ fn set_context_submenu_payload(payload: Option<ShowContextSubmenuInput>) {
 
 /// 隐藏菜单窗。给鼠标钩子 / 剪贴板窗口隐藏等外部触发处用。
 pub fn hide(app: &AppHandle) {
+    MENU_REQUEST_ID.fetch_add(1, Ordering::SeqCst);
+    SUBMENU_REQUEST_ID.fetch_add(1, Ordering::SeqCst);
     set_context_menu_payload(None);
     set_context_submenu_payload(None);
 
@@ -456,6 +513,7 @@ pub fn hide(app: &AppHandle) {
 
 /// 隐藏二级菜单窗。
 pub fn hide_submenu(app: &AppHandle) {
+    SUBMENU_REQUEST_ID.fetch_add(1, Ordering::SeqCst);
     set_context_submenu_payload(None);
 
     let Some(window) = app.get_webview_window(CONTEXT_SUBMENU_WINDOW_LABEL) else {

@@ -323,7 +323,7 @@ fn is_better_legacy_match(candidate: &LegacyDataMatch, current: &LegacyDataMatch
 
 fn record_legacy_scan(scan_messages: &mut Vec<String>, message: impl Into<String>) {
     let message = message.into();
-    log::info!("legacy data detection: {message}");
+    log::debug!("legacy data detection: {message}");
     scan_messages.push(message);
 }
 
@@ -627,27 +627,33 @@ fn legacy_data_candidates_from_defaults(
 }
 
 fn default_legacy_data_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
+    #[cfg(target_os = "linux")]
+    return Vec::new();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        if let Some(home) = std::env::var_os("HOME") {
-            let base = PathBuf::from(home).join("Library/Application Support");
-            candidates.push(base.join("com.ayangweb.EcoPaste"));
-            candidates.push(base.join("EcoPaste"));
-        }
-    }
+        let mut candidates = Vec::new();
 
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(app_data) = std::env::var_os("APPDATA") {
-            let base = PathBuf::from(app_data);
-            candidates.push(base.join("com.ayangweb.EcoPaste"));
-            candidates.push(base.join("EcoPaste"));
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                let base = PathBuf::from(home).join("Library/Application Support");
+                candidates.push(base.join("com.ayangweb.EcoPaste"));
+                candidates.push(base.join("EcoPaste"));
+            }
         }
-    }
 
-    candidates
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(app_data) = std::env::var_os("APPDATA") {
+                let base = PathBuf::from(app_data);
+                candidates.push(base.join("com.ayangweb.EcoPaste"));
+                candidates.push(base.join("EcoPaste"));
+            }
+        }
+
+        candidates
+    }
 }
 
 fn custom_legacy_data_candidates(
@@ -775,7 +781,7 @@ fn map_legacy_row_to_item(
                 return Ok(None);
             }
 
-            ClipboardPayload::Files(paths)
+            ClipboardPayload::Files(paths.into())
         }
         Some("image") => {
             let file_name = row.value.as_deref().unwrap_or_default();

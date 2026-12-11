@@ -7,6 +7,10 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
+  build: {
+    // Keep the WebView targets used before the Vite bundler upgrade.
+    target: ["chrome107", "edge107", "firefox104", "safari16"],
+  },
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

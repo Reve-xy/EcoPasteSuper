@@ -1,38 +1,69 @@
-import { createHashRouter } from "react-router";
+import { Spin } from "antd";
+import { createElement, type FC } from "react";
+import { createHashRouter, RouterProvider } from "react-router";
 import Clipboard from "@/pages/Clipboard";
-import ContextMenu, { ContextSubmenu } from "@/pages/ContextMenu";
-import Onboarding from "@/pages/Onboarding";
-import Preference from "@/pages/Preference";
-import Preview from "@/pages/Preview";
-import Update from "@/pages/Update";
 
-export const router = createHashRouter([
+const WindowLoading = () => {
+  return createElement(Spin, { fullscreen: true });
+};
+
+const router = createHashRouter([
   {
     Component: Clipboard,
     path: "/",
   },
   {
-    Component: Preference,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { default: Component } = await import("@/pages/Preference");
+      return { Component };
+    },
     path: "/preference",
   },
   {
-    Component: Onboarding,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { default: Component } = await import("@/pages/Onboarding");
+      return { Component };
+    },
     path: "/onboarding",
   },
   {
-    Component: ContextMenu,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { default: Component } = await import("@/pages/ContextMenu");
+      return { Component };
+    },
     path: "/context-menu",
   },
   {
-    Component: ContextSubmenu,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { ContextSubmenu: Component } = await import("@/pages/ContextMenu");
+      return { Component };
+    },
     path: "/context-submenu",
   },
   {
-    Component: Preview,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { default: Component } = await import("@/pages/Preview");
+      return { Component };
+    },
     path: "/preview",
   },
   {
-    Component: Update,
+    HydrateFallback: WindowLoading,
+    lazy: async () => {
+      const { default: Component } = await import("@/pages/Update");
+      return { Component };
+    },
     path: "/update",
   },
 ]);
+
+const WindowRouter: FC = () => {
+  return createElement(RouterProvider, { router });
+};
+
+export default WindowRouter;

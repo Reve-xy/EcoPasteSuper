@@ -4,13 +4,106 @@
 
 use anyhow::Context;
 use chrono::Utc;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteExecutor, SqlitePool};
 
 use crate::core::Result;
-use crate::db::models::ClipboardApp;
+use crate::db::models::{ClipboardApp, Platform};
 
 const SELECT_APP: &str = "SELECT id, name, icon_file, platform, created_at, updated_at \
      FROM clipboard_apps";
+const PACKAGE_FILTER_PREFIX: &str = "windows-package:";
+
+/// WindowsApps 路径里的包全名含版本和架构。按包系列及包内 EXE 路径归并，
+/// 保留同一包内不同程序以及普通同名 EXE 的独立身份。
+pub(crate) fn packaged_filter_id(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut parts = path.split(['\\', '/']);
+    let drive = parts.next()?.as_bytes();
+    if !matches!(drive, [letter, b':'] if letter.is_ascii_alphabetic()) {
+        return None;
+    }
+    let parent = parts.next()?;
+    let apps_folder = if parent.eq_ignore_ascii_case("Program Files") {
+        parts.next()?
+    } else {
+        parent
+    };
+    if !apps_folder.eq_ignore_ascii_case("WindowsApps") {
+        return None;
+    }
+
+    let full_name = parts.next()?;
+    let mut package = full_name.split('_');
+    let name = package.next()?;
+    let version = package.next()?;
+    let architecture = package.next()?;
+    let _resource_id = package.next()?;
+    let publisher = package.next()?;
+    let mut version = version.split('.');
+    if package.next().is_some()
+        || !(3..=50).contains(&name.len())
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        || !(0..4).all(|_| {
+            version
+                .next()
+                .and_then(|part| part.parse::<u16>().ok())
+                .is_some()
+        })
+        || version.next().is_some()
+        || !matches!(
+            architecture.to_ascii_lowercase().as_str(),
+            "x86" | "x64" | "arm" | "arm64" | "neutral" | "x86a64"
+        )
+        || publisher.len() != 13
+        || !publisher.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+
+    let relative = parts.collect::<Vec<_>>();
+    if relative
+        .iter()
+        .any(|part| part.is_empty() || matches!(*part, "." | ".."))
+    {
+        return None;
+    }
+    let executable = relative.join("/").to_lowercase();
+    if !executable.ends_with(".exe") {
+        return None;
+    }
+
+    Some(format!("{PACKAGE_FILTER_PREFIX}{name}_{publisher}/{executable}").to_lowercase())
+}
+
+/// 普通来源沿用原始应用 id。包系列筛选在查询时解析成已登记的历史来源，
+/// 避免变更已有剪贴板记录、忽略配置或备份里的应用 id。
+pub(super) async fn resolve_filter_ids<'executor>(
+    executor: impl SqliteExecutor<'executor>,
+    filter_id: Option<&str>,
+) -> Result<Option<Vec<String>>> {
+    let Some(filter_id) = filter_id else {
+        return Ok(None);
+    };
+    if !filter_id.starts_with(PACKAGE_FILTER_PREFIX) {
+        return Ok(Some(vec![filter_id.to_owned()]));
+    }
+
+    let ids = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM clipboard_apps WHERE platform = ? ORDER BY id",
+    )
+    .bind(Platform::Windows)
+    .fetch_all(executor)
+    .await
+    .context("failed to resolve clipboard app filter")?;
+
+    Ok(Some(
+        ids.into_iter()
+            .filter(|id| packaged_filter_id(id).as_deref() == Some(filter_id))
+            .collect(),
+    ))
+}
 
 /// 按 id 查单条记录。
 #[allow(dead_code)]
@@ -121,9 +214,32 @@ pub async fn upsert_app(pool: &SqlitePool, app: &ClipboardApp) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::models::Platform;
     use crate::db::test_support::memory_pool;
     use chrono::DateTime;
+
+    #[test]
+    fn packaged_filter_identity_ignores_version_but_keeps_publisher_and_program() {
+        let old =
+            r"C:\Program Files\WindowsApps\Example.Chat_1.0.0.0_x64__123456789abcd\app\Chat.exe";
+        let upgraded = r"\\?\D:\WindowsApps\EXAMPLE.Chat_2.0.0.0_arm64__123456789ABCD\App\chat.EXE";
+        let other_program =
+            r"C:\WindowsApps\Example.Chat_2.0.0.0_x64__123456789abcd\tools\Chat.exe";
+        let other_publisher =
+            r"C:\WindowsApps\Example.Chat_2.0.0.0_x64__123456789abce\app\Chat.exe";
+        let portable = r"C:\Portable\Example.Chat_2.0.0.0_x64__123456789abcd\app\Chat.exe";
+        let invalid = r"C:\WindowsApps\Example.Chat_latest_x64__123456789abcd\app\Chat.exe";
+        let key = packaged_filter_id(old);
+
+        assert_eq!(
+            key.as_deref(),
+            Some("windows-package:example.chat_123456789abcd/app/chat.exe")
+        );
+        assert_eq!(packaged_filter_id(upgraded), key);
+        assert_ne!(packaged_filter_id(other_program), key);
+        assert_ne!(packaged_filter_id(other_publisher), key);
+        assert_eq!(packaged_filter_id(portable), None);
+        assert_eq!(packaged_filter_id(invalid), None);
+    }
 
     fn sample_app(id: &str) -> ClipboardApp {
         let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();

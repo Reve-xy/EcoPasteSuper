@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { GITHUB_URL } from "@/constants/urls";
+import { GITHUB_REPOSITORY_URL } from "@/constants/urls";
 import { isMac, isWin } from "@/utils/is";
 import type {
   PreferenceOption,
@@ -39,8 +39,8 @@ export function translatePreferenceSetting(
   setting: PreferenceSetting,
   field: "description" | "title",
 ) {
-  if (setting.id === "about.github" && field === "description") {
-    return GITHUB_URL;
+  if (setting.id === "about.repository" && field === "description") {
+    return GITHUB_REPOSITORY_URL;
   }
 
   const platformField = resolvePlatformPreferenceField(setting, field);

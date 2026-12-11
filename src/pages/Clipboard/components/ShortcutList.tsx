@@ -28,10 +28,16 @@ const SHORTCUTS: Shortcut[] = [
   { keys: ["CmdOrCtrl", "1-0"], labelKey: "shortcuts.pasteNth" },
   { keys: "Space", labelKey: "shortcuts.previewSelected" },
   { keys: "CmdOrCtrl+C", labelKey: "shortcuts.copySelected" },
+  { keys: "CmdOrCtrl+V", labelKey: "shortcuts.pasteTextSelection" },
   { keys: "CmdOrCtrl+O", labelKey: "shortcuts.openSelected" },
   { keys: "CmdOrCtrl+M", labelKey: "shortcuts.noteSelected" },
   { keys: "CmdOrCtrl+D", labelKey: "shortcuts.favoriteSelected" },
   { keys: "CmdOrCtrl+T", labelKey: "shortcuts.pinSelected" },
+  {
+    keys: ["CmdOrCtrl", "Shift", "V"],
+    labelKey: "shortcuts.pasteQueueNext",
+  },
+  { keys: "CmdOrCtrl+A", labelKey: "shortcuts.selectAllLoaded" },
   {
     keys: ["CmdOrCtrl", "Backspace"],
     labelKey: "shortcuts.deleteSelected",
@@ -39,6 +45,8 @@ const SHORTCUTS: Shortcut[] = [
   { keys: ["ArrowUp", "/", "ArrowDown"], labelKey: "shortcuts.navigate" },
   { keys: "CmdOrCtrl+F", labelKey: "shortcuts.focusSearch" },
   { keys: "CmdOrCtrl+Q", labelKey: "shortcuts.toggleRange" },
+  { keys: "CmdOrCtrl+L", labelKey: "shortcuts.toggleFilters" },
+  { keys: "CmdOrCtrl+U", labelKey: "shortcuts.cloudSync" },
   {
     keys: ["ArrowLeft", "/", "ArrowRight"],
     labelKey: "shortcuts.switchCategory",

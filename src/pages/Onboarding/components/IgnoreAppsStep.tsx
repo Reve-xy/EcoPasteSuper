@@ -28,13 +28,13 @@ const IgnoreAppsStep: FC = () => {
     setting: PreferenceSetting,
     value: SettingValue,
   ) => {
-    await commitSettingChange(setting, value);
+    return commitSettingChange(setting, value);
   };
 
   return (
     <OnboardingStepLayout
-      contentClassName="flex-1"
       description={t("ignoreApps.description")}
+      fill
       icon={<i aria-hidden="true" className="i-lucide:ban" />}
       title={t("ignoreApps.title")}
     >

@@ -15,6 +15,16 @@ pub async fn check_for_updates(app: AppHandle) -> Result<AppUpdateStatus> {
 }
 
 #[tauri::command]
+pub async fn has_update_github_token(app: AppHandle) -> Result<bool> {
+    update::has_github_token(&app).await
+}
+
+#[tauri::command]
+pub async fn save_update_github_token(app: AppHandle, token: Option<String>) -> Result<()> {
+    update::save_github_token(&app, token).await
+}
+
+#[tauri::command]
 pub async fn download_update(app: AppHandle, version: String) -> Result<UpdateMetadata> {
     update::download(&app, version).await
 }

@@ -1,6 +1,8 @@
 import { useEventListener, useUnmount } from "ahooks";
 import { type FC, type ReactNode, useRef, useState } from "react";
+import { useSnapshot } from "valtio";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
+import { settingsState } from "@/stores/settings";
 import { cn } from "@/utils/cn";
 import { isMac, isWinClipboardWindow } from "@/utils/is";
 
@@ -24,6 +26,9 @@ interface KeyHintProps {
   hintKey: string;
   /**
    * 按下完整组合键（macOS: ⌘+key / Windows: Ctrl+key）时触发；事件默认会被 preventDefault。
+   *
+   * 仅用于没有集中处理器的按键：每份 `useKeyboardEvent` 订阅都会收到同一次按键，
+   * 与集中处理器同时挂回调会让动作执行两次。
    */
   onKeyPress?: (event: KeyboardEvent) => void;
 }
@@ -35,11 +40,13 @@ interface KeyHintProps {
  */
 const KeyHint: FC<KeyHintProps> = (props) => {
   const { hintKey, onKeyPress, iconName, children, className } = props;
+  const { shortcuts } = useSnapshot(settingsState);
 
   const [active, setActive] = useState(false);
   const isWindowsClipboardWindow = isWinClipboardWindow();
   const modifierPressedRef = useRef(false);
   const blurResetTimerRef = useRef(0);
+  const hintsEnabled = shortcuts.showHints;
 
   const clearBlurResetTimer = () => {
     if (blurResetTimerRef.current === 0) return;
@@ -58,13 +65,22 @@ const KeyHint: FC<KeyHintProps> = (props) => {
 
     modifierPressedRef.current = true;
     clearBlurResetTimer();
-    setActive(true);
+    if (hintsEnabled) {
+      setActive(true);
+    }
 
-    if (event.key.toLowerCase() !== hintKey.toLowerCase()) return;
+    if (
+      event.key.toLowerCase() !== hintKey.toLowerCase() ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey ||
+      !onKeyPress
+    )
+      return;
 
     event.preventDefault();
 
-    onKeyPress?.(event);
+    onKeyPress(event);
   };
 
   /**
@@ -120,6 +136,7 @@ const KeyHint: FC<KeyHintProps> = (props) => {
       </div>
 
       <span
+        aria-hidden="true"
         className={cn(
           "-translate-1/2 absolute top-1/2 left-1/2 inline-flex size-4 items-center justify-center rounded-1 bg-ant-bg-spotlight font-bold font-mono text-ant-light-solid text-xs",
           {

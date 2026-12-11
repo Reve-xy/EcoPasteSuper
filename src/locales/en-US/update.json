@@ -10,15 +10,28 @@
     "skip": "Skip This Version"
   },
   "description": {
-    "available": "EcoPaste {{version}} is now available. You are currently running {{currentVersion}}. Would you like to install it now?",
-    "checkError": "EcoPaste could not check for updates. Please try again later.",
+    "available": "EcoPasteSuper {{version}} is now available. You are currently running {{currentVersion}}. Would you like to install it now?",
+    "checkError": "EcoPasteSuper could not check for updates. Please try again later.",
     "checking": "Connecting to the update server. Please wait.",
     "downloaded": "The update has been downloaded and is ready to install.",
-    "downloading": "Downloading EcoPaste {{version}}. Please wait.",
+    "downloading": "Downloading EcoPasteSuper {{version}}. Please wait.",
     "error": "Something went wrong while checking or installing the update.",
-    "idle": "Check whether a new EcoPaste version is available.",
+    "idle": "Check whether a new EcoPasteSuper version is available.",
     "latest": "You are already using the latest version, {{currentVersion}}.",
     "updateError": "Something went wrong while updating. Please try again."
+  },
+  "github": {
+    "accessDenied": "GitHub denied the update request. A private repository needs an access token with read permission.",
+    "configured": "A token is saved. Enter a new one to replace it.",
+    "create": "Create token",
+    "description": "Create a fine-grained access token for the project repository and grant read-only Contents permission.",
+    "loadFailed": "Could not read the saved token status.",
+    "placeholder": "Paste a GitHub access token",
+    "remove": "Remove token",
+    "save": "Save and check",
+    "saveFailed": "Could not save the GitHub update credential.",
+    "title": "GitHub access",
+    "token": "Access token"
   },
   "options": {
     "autoCheck": "Automatically check for updates"
@@ -28,20 +41,20 @@
     "title": "Release Notes:"
   },
   "status": {
-    "available": "A new version of EcoPaste is available!",
+    "available": "A new version of EcoPasteSuper is available!",
     "checkError": "Could not check for updates",
     "checking": "Checking for updates...",
     "downloaded": "Ready to install",
     "downloading": "Downloading update...",
     "error": "Update failed",
     "idle": "Software Update",
-    "latest": "EcoPaste is up to date",
+    "latest": "EcoPasteSuper is up to date",
     "updateError": "Update failed"
   },
   "title": {
     "checking": "Software Update",
-    "downloading": "Updating EcoPaste",
+    "downloading": "Updating EcoPasteSuper",
     "idle": "Software Update",
-    "ready": "Updating EcoPaste"
+    "ready": "Updating EcoPasteSuper"
   }
 }

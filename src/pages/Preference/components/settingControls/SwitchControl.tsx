@@ -20,7 +20,7 @@ interface SwitchControlProps extends ControlProps {
  */
 const SwitchControl: FC<SwitchControlProps> = (props) => {
   const { t } = useTranslation("preferences");
-  const { disabled, onChange, setting, value } = props;
+  const { disabled, labelledBy, onChange, setting, value } = props;
   const canPreviewSound = setting.id === COPY_SOUND_SETTING_ID;
 
   const handleChange = async (checked: boolean) => {
@@ -34,10 +34,8 @@ const SwitchControl: FC<SwitchControlProps> = (props) => {
   return (
     <ControlFrame>
       <Space size={0}>
-        <Switch checked={value} disabled={disabled} onChange={handleChange} />
         {canPreviewSound ? (
           <>
-            <Divider orientation="vertical" />
             <Tooltip title={t("schema.settings.copy.sound.preview")}>
               <button
                 aria-label={t("schema.settings.copy.sound.preview")}
@@ -55,8 +53,15 @@ const SwitchControl: FC<SwitchControlProps> = (props) => {
                 <i aria-hidden="true" className="i-lucide:play" />
               </button>
             </Tooltip>
+            <Divider orientation="vertical" />
           </>
         ) : null}
+        <Switch
+          aria-labelledby={labelledBy}
+          checked={value}
+          disabled={disabled}
+          onChange={handleChange}
+        />
       </Space>
     </ControlFrame>
   );

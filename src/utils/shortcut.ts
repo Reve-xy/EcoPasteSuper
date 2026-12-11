@@ -46,6 +46,13 @@ const NAMED_SHORTCUT_KEY: Record<string, string> = {
   Tab: "Tab",
 };
 
+/**
+ * 小键盘按键的 `code`，直接作为键名交给后端（global-hotkey 接受 `Numpad1` 这类名字）。
+ * 不收 `NumpadEnter`（后端与主键盘回车是同一个虚拟键码）和 `NumpadEqual`（后端把它映射成了 E 键）。
+ */
+const NUMPAD_SHORTCUT_KEY =
+  /^Numpad(?:[0-9]|Add|Decimal|Divide|Multiply|Subtract)$/;
+
 const KEY_DISPLAY: Record<string, string> = {
   Alt: isMac ? "⌥" : "Alt",
   ArrowDown: "↓",
@@ -72,6 +79,21 @@ const KEY_DISPLAY: Record<string, string> = {
   Meta: isMac ? "⌘" : "Win",
   Minus: "-",
   Mod: isMac ? "⌘" : "Ctrl",
+  Numpad0: "Num 0",
+  Numpad1: "Num 1",
+  Numpad2: "Num 2",
+  Numpad3: "Num 3",
+  Numpad4: "Num 4",
+  Numpad5: "Num 5",
+  Numpad6: "Num 6",
+  Numpad7: "Num 7",
+  Numpad8: "Num 8",
+  Numpad9: "Num 9",
+  NumpadAdd: "Num +",
+  NumpadDecimal: "Num .",
+  NumpadDivide: "Num /",
+  NumpadMultiply: "Num *",
+  NumpadSubtract: "Num -",
   Option: isMac ? "⌥" : "Alt",
   Period: ".",
   Quote: "'",
@@ -182,6 +204,14 @@ export const resolveShortcutEventKey = (
     return {
       eventKey: code,
       shortcutKey: code.slice(5),
+    };
+  }
+
+  // 小键盘必须按 `code` 识别：NumLock 关闭时 `key` 会变成 End、Insert 这类导航键名。
+  if (NUMPAD_SHORTCUT_KEY.test(code)) {
+    return {
+      eventKey: code,
+      shortcutKey: code,
     };
   }
 

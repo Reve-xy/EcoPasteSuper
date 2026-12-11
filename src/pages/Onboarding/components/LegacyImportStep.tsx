@@ -15,10 +15,15 @@ import type { OnboardingStepProps } from "../types";
 import OnboardingStepLayout from "./OnboardingStepLayout";
 
 const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
-  const { onActionLoadingChange, onActionsChange, requestNext } = props;
+  const {
+    legacyDetection,
+    onActionLoadingChange,
+    onActionsChange,
+    requestNext,
+  } = props;
   const { t } = useTranslation("onboarding");
   const [detection, setDetection] =
-    useState<OnboardingLegacyDataDetection | null>(null);
+    useState<OnboardingLegacyDataDetection | null>(legacyDetection ?? null);
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [selectedTypes, setSelectedTypes] = useState<LegacyImportSelection[]>([
@@ -49,7 +54,7 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
   };
 
   useMount(() => {
-    void runDetection();
+    if (!legacyDetection) void runDetection();
   });
 
   const handleRefreshClick = async () => {

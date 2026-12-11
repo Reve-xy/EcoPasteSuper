@@ -9,12 +9,15 @@ type ReleaseItHooks = NonNullable<Config["hooks"]> & Record<string, string>;
 
 const hooks: ReleaseItHooks = {
   "after:@release-it/conventional-changelog:beforeRelease": `bash -c 'printf "\\nCHANGELOG.md has been generated. Update ${zhChangelogFile}, then press Enter to continue release-it..." > /dev/tty; IFS= read -r -s -n 1 _ < /dev/tty; printf "\\n" > /dev/tty'`,
+  "before:@release-it/conventional-changelog:beforeRelease": `node -e "const fs = require('node:fs'); fs.closeSync(fs.openSync('${changelogFile}', 'a'))"`,
 };
 
 const config = {
   git: {
     commitMessage: `chore: release v${versionVariable}`,
     getLatestTagFromAllRefs: false,
+    pushRepo: "github",
+    requireBranch: "master",
     tagAnnotation: `Release v${versionVariable}`,
     tagExclude: "v*-nightly.*",
     tagName: `v${versionVariable}`,

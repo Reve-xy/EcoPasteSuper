@@ -3,7 +3,10 @@ import type { ChangeEvent, FC, FocusEvent } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceSetting } from "../../types/preferences";
-import { translatePreferencePlaceholder } from "../../utils/preferenceI18n";
+import {
+  translatePreferencePlaceholder,
+  translatePreferenceSetting,
+} from "../../utils/preferenceI18n";
 import type { ControlProps } from "./types";
 
 interface TextareaControlProps extends ControlProps {
@@ -46,6 +49,7 @@ const TextareaControl: FC<TextareaControlProps> = (props) => {
 
   return (
     <Input.TextArea
+      aria-label={translatePreferenceSetting(t, setting, "title")}
       disabled={disabled}
       onBlur={handleBlur}
       onChange={handleChange}

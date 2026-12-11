@@ -11,11 +11,12 @@
 
 use chrono::Utc;
 
-use super::detect::detect_text_sub_kind;
+use super::detect::{detect_code_language, detect_text_sub_kind};
 use super::payload::{ClipboardPayload, TextPayload};
 use super::secrets::contains_secret;
 use super::storage::ImageStore;
 use crate::core::Result;
+use crate::db::formats::{ItemFormat, FORMAT_HTML, FORMAT_RTF};
 use crate::db::items::content_hash;
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind, Platform};
 use crate::settings::{Capture, CaptureKind, Sensitive};
@@ -34,26 +35,11 @@ fn make_summary(plain: &str) -> Option<String> {
     Some(trimmed.chars().take(SUMMARY_MAX_CHARS).collect())
 }
 
-/// 当前平台标记。仅 macOS / Windows 双平台（见 AGENTS.md），其余 target 不应被编译进来。
-fn current_platform() -> Platform {
-    #[cfg(target_os = "macos")]
-    {
-        Platform::Macos
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Platform::Windows
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        compile_error!("EcoPaste only supports macOS and Windows")
-    }
-}
-
 /// 转换中间产物：决定一条记录的核心字段，其余字段由 [`build_item`] 补齐。
 struct Draft {
     kind: ClipboardKind,
     sub_kind: Option<ClipboardSubKind>,
+    code_language: Option<String>,
     content: String,
     search_text: Option<String>,
     summary: Option<String>,
@@ -83,8 +69,8 @@ fn draft_from_text(text: &TextPayload, capture: &Capture, plain_only: bool) -> O
         return None;
     }
 
-    let plain = text.text.trim();
-    if plain.is_empty() {
+    let plain = text.text.as_str();
+    if plain.trim().is_empty() || crate::device_transfer::is_pairing_text(plain) {
         return None;
     }
 
@@ -95,50 +81,34 @@ fn draft_from_text(text: &TextPayload, capture: &Capture, plain_only: bool) -> O
     let rtf = non_empty(&text.rtf);
 
     if !plain_only {
-        for kind in capture.ordered_kinds() {
-            if !capture.is_enabled(kind) {
-                continue;
-            }
-
-            match kind {
-                CaptureKind::Html => {
-                    if let Some(html) = html {
-                        return Some(Draft {
-                            kind: ClipboardKind::Text,
-                            sub_kind: Some(ClipboardSubKind::Html),
-                            content: html.clone(),
-                            search_text: plain_search.clone(),
-                            summary: summary.clone(),
-                            file_types: None,
-                            width: None,
-                            height: None,
-                            size: Some(count_text_bytes(html)),
-                        });
-                    }
-                }
-                CaptureKind::Rtf => {
-                    if let Some(rtf) = rtf {
-                        return Some(Draft {
-                            kind: ClipboardKind::Text,
-                            sub_kind: Some(ClipboardSubKind::Rtf),
-                            content: rtf.clone(),
-                            search_text: plain_search.clone(),
-                            summary: summary.clone(),
-                            file_types: None,
-                            width: None,
-                            height: None,
-                            size: Some(count_text_bytes(rtf)),
-                        });
-                    }
-                }
-                CaptureKind::Text => {
-                    return Some(draft_plain_text(plain, plain_search, summary));
-                }
-                CaptureKind::Files | CaptureKind::Image => {}
-            }
-        }
-
-        return None;
+        return match primary_text_kind(capture, html.is_some(), rtf.is_some()) {
+            Some(CaptureKind::Html) => html.map(|html| Draft {
+                kind: ClipboardKind::Text,
+                sub_kind: Some(ClipboardSubKind::Html),
+                code_language: None,
+                content: html.clone(),
+                search_text: plain_search.clone(),
+                summary: summary.clone(),
+                file_types: None,
+                width: None,
+                height: None,
+                size: Some(count_text_bytes(html)),
+            }),
+            Some(CaptureKind::Rtf) => rtf.map(|rtf| Draft {
+                kind: ClipboardKind::Text,
+                sub_kind: Some(ClipboardSubKind::Rtf),
+                code_language: None,
+                content: rtf.clone(),
+                search_text: plain_search.clone(),
+                summary: summary.clone(),
+                file_types: None,
+                width: None,
+                height: None,
+                size: Some(count_text_bytes(rtf)),
+            }),
+            Some(CaptureKind::Text) => Some(draft_plain_text(plain, plain_search, summary)),
+            _ => None,
+        };
     }
 
     if !capture.text {
@@ -148,11 +118,101 @@ fn draft_from_text(text: &TextPayload, capture: &Capture, plain_only: bool) -> O
     Some(draft_plain_text(plain, plain_search, summary))
 }
 
-/// 根据纯文本表示生成文本草稿，并执行 URL / 邮箱 / 色值 / 路径子类型识别。
+/// 按采集顺序选出作为主内容的文本表示；HTML、RTF 都不存在时落到纯文本。
+fn primary_text_kind(capture: &Capture, has_html: bool, has_rtf: bool) -> Option<CaptureKind> {
+    capture.ordered_kinds().into_iter().find(|kind| {
+        capture.is_enabled(*kind)
+            && match kind {
+                CaptureKind::Html => has_html,
+                CaptureKind::Rtf => has_rtf,
+                CaptureKind::Text => true,
+                CaptureKind::Files | CaptureKind::Image => false,
+            }
+    })
+}
+
+/// 主内容之外还采集到的富文本表示，写回时与主内容一并写入剪贴板。
+///
+/// - 主内容是 HTML：附带同时采集到的 RTF 原始字节；
+/// - 主内容是 RTF：附带同时采集到的 HTML 和 RTF 原始字节。`content` 里的字符串经过了有损转换，
+///   不是合法 UTF-8 的 RTF 直接写回会乱码。
+///
+/// RTF 只在拿到原始字节时附带，避免把有损转换后的字符串当成 RTF 写回去。
+/// 主内容是纯文本、开启「复制为纯文本」或用户关掉了对应采集类型时都不附带。
+pub fn collect_rich_formats(
+    text: &TextPayload,
+    capture: &Capture,
+    plain_only: bool,
+    rtf_raw: Option<Vec<u8>>,
+) -> Vec<ItemFormat> {
+    if plain_only {
+        return Vec::new();
+    }
+
+    let html = non_empty(&text.html).filter(|_| capture.html);
+    let rtf = non_empty(&text.rtf).filter(|_| capture.rtf);
+    // 原始字节必须与前面读到的 RTF 字符串同源：两次读取之间剪贴板可能已被别的内容改写。
+    let rtf_raw = rtf_raw.filter(|raw| {
+        !raw.is_empty() && rtf.is_some_and(|rtf| String::from_utf8_lossy(raw) == rtf.as_str())
+    });
+
+    let mut formats = Vec::new();
+    match primary_text_kind(capture, html.is_some(), rtf.is_some()) {
+        Some(CaptureKind::Html) => {
+            if let Some(rtf_raw) = rtf_raw {
+                formats.push(ItemFormat {
+                    format: FORMAT_RTF.to_owned(),
+                    data: rtf_raw,
+                });
+            }
+        }
+        Some(CaptureKind::Rtf) => {
+            if let Some(html) = html {
+                formats.push(ItemFormat {
+                    format: FORMAT_HTML.to_owned(),
+                    data: html.clone().into_bytes(),
+                });
+            }
+            if let Some(rtf_raw) = rtf_raw {
+                formats.push(ItemFormat {
+                    format: FORMAT_RTF.to_owned(),
+                    data: rtf_raw,
+                });
+            }
+        }
+        _ => {}
+    }
+
+    formats
+}
+
+/// 经采集设置选出的伴随格式也参与敏感判断；拒绝时整条记录都不入库。
+pub fn apply_companion_secret_policy(
+    item: &mut ClipboardItem,
+    formats: &[ItemFormat],
+    sensitive: &Sensitive,
+) -> bool {
+    item.is_sensitive |= formats.iter().any(|format| {
+        let text = String::from_utf8_lossy(&format.data);
+        text != item.content && contains_secret(&text)
+    });
+    !item.is_sensitive || sensitive.collect_secrets
+}
+
+/// 根据纯文本表示生成文本草稿，并执行 URL / 邮箱 / 色值 / 路径 / 代码子类型识别。
 fn draft_plain_text(plain: &str, plain_search: Option<String>, summary: Option<String>) -> Draft {
+    let sub_kind = detect_text_sub_kind(plain);
+    let code_language = match sub_kind {
+        Some(ClipboardSubKind::Code) => {
+            detect_code_language(plain.trim()).map(|lang| lang.to_owned())
+        }
+        _ => None,
+    };
+
     Draft {
         kind: ClipboardKind::Text,
-        sub_kind: detect_text_sub_kind(plain),
+        sub_kind,
+        code_language,
         content: plain.to_owned(),
         search_text: plain_search,
         summary,
@@ -200,21 +260,24 @@ pub fn build_item_with_settings(
     let mut is_sensitive = false;
     let draft = match payload {
         ClipboardPayload::Text(text) => {
-            if contains_secret(&text.text) {
-                if !sensitive.collect_secrets {
-                    return Ok(None);
-                }
+            let Some(draft) = draft_from_text(text, capture, plain_only) else {
+                return Ok(None);
+            };
 
-                is_sensitive = true;
+            is_sensitive = contains_secret(&text.text)
+                || (draft.content != text.text && contains_secret(&draft.content));
+            if is_sensitive && !sensitive.collect_secrets {
+                return Ok(None);
             }
 
-            draft_from_text(text, capture, plain_only)
+            Some(draft)
         }
-        ClipboardPayload::Files(files) => {
+        ClipboardPayload::Files(file_payload) => {
             if !capture.files {
                 return Ok(None);
             }
 
+            let files = &file_payload.paths;
             let content = files_to_content(files);
             if content.trim().is_empty() {
                 None
@@ -247,6 +310,7 @@ pub fn build_item_with_settings(
                 Some(Draft {
                     kind: ClipboardKind::Files,
                     sub_kind: None,
+                    code_language: None,
                     content,
                     search_text: Some(basenames),
                     summary: None,
@@ -274,6 +338,7 @@ pub fn build_item_with_settings(
             Some(Draft {
                 kind: ClipboardKind::Image,
                 sub_kind: None,
+                code_language: None,
                 content: stored.file_name,
                 search_text: None,
                 summary: None,
@@ -305,6 +370,7 @@ pub fn build_item_with_settings(
         content_hash: content_hash(draft.kind, &draft.content),
         kind: draft.kind,
         sub_kind: draft.sub_kind,
+        code_language: draft.code_language,
         group_id: None,
         source_app_id: None,
         content: draft.content,
@@ -315,13 +381,16 @@ pub fn build_item_with_settings(
         width: draft.width,
         height: draft.height,
         use_count: 1,
+        favorite_order: None,
         is_favorite: false,
         is_pinned: false,
         is_sensitive,
-        platform: current_platform(),
+        platform: Platform::current(),
         note: None,
         created_at: now,
         updated_at: now,
+        sync_rev: None,
+        expires_at: None,
         source_app_name: None,
         source_app_icon_file: None,
         source_app_icon_path: None,
@@ -368,6 +437,44 @@ mod tests {
     }
 
     #[test]
+    fn regression_plain_text_preserves_surrounding_whitespace() {
+        let (_dir, store) = store();
+        let text = "\r\n\thttps://example.com  \t";
+        let item = build_item(&store, &text_payload(text, None, None))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(item.content, text);
+        assert_eq!(item.search_text.as_deref(), Some(text));
+        assert_eq!(item.summary.as_deref(), Some("https://example.com"));
+        assert_eq!(item.sub_kind, Some(ClipboardSubKind::Url));
+        assert_eq!(item.size, Some(text.len() as i64));
+    }
+
+    #[test]
+    fn regression_rich_text_preserves_its_plain_representation() {
+        let (_dir, store) = store();
+        let plain = "\tHello World\r\n";
+        let html = "<b>Hello</b> World";
+        let payload = text_payload(plain, Some(html), None);
+
+        let item = build_item(&store, &payload).unwrap().unwrap();
+        assert_eq!(item.content, html);
+        assert_eq!(item.search_text.as_deref(), Some(plain));
+
+        let plain_item = build_item_with_settings(
+            &store,
+            &payload,
+            &Capture::default(),
+            &Sensitive::default(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plain_item.content, plain);
+    }
+
+    #[test]
     fn html_keeps_source_as_content_and_plain_as_search() {
         let (_d, s) = store();
         let item = build_item(
@@ -400,6 +507,119 @@ mod tests {
         assert_eq!(item.content, "Hello World");
         assert_eq!(item.search_text.as_deref(), Some("Hello World"));
         assert_eq!(item.summary.as_deref(), Some("Hello World"));
+    }
+
+    fn rich_text(html: Option<&str>, rtf: Option<&str>) -> TextPayload {
+        TextPayload {
+            text: "Hello World".to_owned(),
+            html: html.map(str::to_owned),
+            rtf: rtf.map(str::to_owned),
+        }
+    }
+
+    fn rtf_format(data: &[u8]) -> ItemFormat {
+        ItemFormat {
+            format: FORMAT_RTF.to_owned(),
+            data: data.to_vec(),
+        }
+    }
+
+    fn html_format(data: &[u8]) -> ItemFormat {
+        ItemFormat {
+            format: FORMAT_HTML.to_owned(),
+            data: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn rich_formats_attach_rtf_next_to_html_primary() {
+        let text = rich_text(Some("<b>Hello</b>"), Some("{\\rtf1 Hello}"));
+        let raw = b"{\\rtf1 Hello}".to_vec();
+
+        let formats = collect_rich_formats(&text, &Capture::default(), false, Some(raw.clone()));
+
+        assert_eq!(formats, vec![rtf_format(&raw)]);
+    }
+
+    #[test]
+    fn rich_formats_keep_raw_rtf_bytes_that_are_not_utf8() {
+        // 含 ANSI 代码页字节的 RTF 读成字符串时是有损的，只有原始字节能原样写回。
+        let bytes = b"{\\rtf1 \xd6\xd0\xce\xc4}".to_vec();
+        let lossy = String::from_utf8_lossy(&bytes).into_owned();
+        let text = rich_text(None, Some(&lossy));
+
+        let formats = collect_rich_formats(&text, &Capture::default(), false, Some(bytes.clone()));
+
+        assert_eq!(formats, vec![rtf_format(&bytes)]);
+    }
+
+    #[test]
+    fn rich_formats_reject_raw_rtf_from_another_clipboard_write() {
+        let text = rich_text(Some("<b>Hello</b>"), Some("{\\rtf1 Hello}"));
+
+        let formats = collect_rich_formats(
+            &text,
+            &Capture::default(),
+            false,
+            Some(b"{\\rtf1 other}".to_vec()),
+        );
+
+        assert!(formats.is_empty());
+    }
+
+    #[test]
+    fn rich_formats_attach_html_next_to_rtf_primary() {
+        let text = rich_text(Some("<b>Hello</b>"), Some("{\\rtf1 Hello}"));
+        // 用户把采集顺序调成 RTF 优先：RTF 是主内容，同时采集到的 HTML 一并附带。
+        let capture = Capture {
+            order: vec![CaptureKind::Rtf, CaptureKind::Html],
+            ..Capture::default()
+        };
+        let raw = b"{\\rtf1 Hello}".to_vec();
+
+        let formats = collect_rich_formats(&text, &capture, false, Some(raw.clone()));
+
+        assert_eq!(
+            formats,
+            vec![html_format(b"<b>Hello</b>"), rtf_format(&raw)]
+        );
+    }
+
+    #[test]
+    fn rich_formats_skip_html_when_html_capture_is_off() {
+        let text = rich_text(Some("<b>Hello</b>"), Some("{\\rtf1 Hello}"));
+        // 关掉 HTML 采集后 RTF 成为主内容，被用户关掉的 HTML 不会再被写回。
+        let capture = Capture {
+            html: false,
+            ..Capture::default()
+        };
+        let raw = b"{\\rtf1 Hello}".to_vec();
+
+        let formats = collect_rich_formats(&text, &capture, false, Some(raw.clone()));
+
+        assert_eq!(formats, vec![rtf_format(&raw)]);
+    }
+
+    #[test]
+    fn rich_formats_respect_capture_switches_and_plain_only() {
+        let text = rich_text(Some("<b>Hello</b>"), Some("{\\rtf1 Hello}"));
+        let raw = b"{\\rtf1 Hello}".to_vec();
+
+        // 关掉 RTF 采集：不附带。
+        let capture = Capture {
+            rtf: false,
+            ..Capture::default()
+        };
+        assert!(collect_rich_formats(&text, &capture, false, Some(raw.clone())).is_empty());
+        // 复制为纯文本：不附带。
+        assert!(collect_rich_formats(&text, &Capture::default(), true, Some(raw)).is_empty());
+    }
+
+    #[test]
+    fn rich_formats_stay_empty_for_plain_text_primary() {
+        let text = rich_text(None, None);
+
+        assert!(collect_rich_formats(&text, &Capture::default(), false, None).is_empty());
     }
 
     #[test]
@@ -676,6 +896,87 @@ mod tests {
     }
 
     #[test]
+    fn sensitive_primary_rich_text_follows_capture_and_privacy_settings() {
+        let (_dir, store) = store();
+        let secret = r#"api_key="synthetic_fixture_value_12345""#;
+        let html = format!("<div {secret}>visible</div>");
+        let rtf = format!(r"{{\rtf1{{\*\comment {secret}}} visible}}");
+        let blocked = Sensitive {
+            collect_secrets: false,
+            ..Sensitive::default()
+        };
+        for payload in [
+            text_payload("visible", Some(&html), None),
+            text_payload("visible", None, Some(&rtf)),
+        ] {
+            assert!(build_item_with_settings(
+                &store,
+                &payload,
+                &Capture::default(),
+                &blocked,
+                false
+            )
+            .unwrap()
+            .is_none());
+            let allowed = build_item_with_settings(
+                &store,
+                &payload,
+                &Capture::default(),
+                &Sensitive::default(),
+                false,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(allowed.is_sensitive);
+
+            let plain =
+                build_item_with_settings(&store, &payload, &Capture::default(), &blocked, true)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(plain.content, "visible");
+            assert!(!plain.is_sensitive);
+        }
+    }
+
+    #[test]
+    fn sensitive_rtf_companion_is_checked_only_when_its_raw_bytes_are_saved() {
+        let (_dir, store) = store();
+        let rtf = r#"{\rtf1{\*\comment api_key="synthetic_fixture_value_12345"} visible}"#;
+        let payload = text_payload("visible", Some("<b>visible</b>"), Some(rtf));
+        let capture = Capture::default();
+        let blocked = Sensitive {
+            collect_secrets: false,
+            ..Sensitive::default()
+        };
+        let ClipboardPayload::Text(text) = &payload else {
+            unreachable!("text fixture")
+        };
+        let item = build_item_with_settings(&store, &payload, &capture, &blocked, false)
+            .unwrap()
+            .unwrap();
+
+        let discarded = collect_rich_formats(text, &capture, false, None);
+        assert!(apply_companion_secret_policy(
+            &mut item.clone(),
+            &discarded,
+            &blocked
+        ));
+        let saved = collect_rich_formats(text, &capture, false, Some(rtf.as_bytes().to_vec()));
+        assert!(!apply_companion_secret_policy(
+            &mut item.clone(),
+            &saved,
+            &blocked
+        ));
+        let mut accepted = item;
+        assert!(apply_companion_secret_policy(
+            &mut accepted,
+            &saved,
+            &Sensitive::default()
+        ));
+        assert!(accepted.is_sensitive);
+    }
+
+    #[test]
     fn redact_secrets_marks_token_text_sensitive() {
         let (_d, s) = store();
         let item = build_item_with_settings(
@@ -735,7 +1036,8 @@ mod tests {
     #[test]
     fn files_join_with_newline() {
         let (_d, s) = store();
-        let payload = ClipboardPayload::Files(vec!["/a/b.txt".to_owned(), "/c/d".to_owned()]);
+        let payload =
+            ClipboardPayload::Files(vec!["/a/b.txt".to_owned(), "/c/d".to_owned()].into());
         let item = build_item(&s, &payload).unwrap().unwrap();
         assert_eq!(item.kind, ClipboardKind::Files);
         assert_eq!(item.content, "/a/b.txt\n/c/d");
@@ -752,7 +1054,7 @@ mod tests {
             max_text_mb: 1,
             ..Capture::default()
         };
-        let payload = ClipboardPayload::Files(vec!["/a/b.txt".to_owned()]);
+        let payload = ClipboardPayload::Files(vec!["/a/b.txt".to_owned()].into());
         let item =
             build_item_with_settings(&s, &payload, &capture, &Sensitive::default(), false).unwrap();
 
@@ -799,6 +1101,19 @@ mod tests {
     }
 
     #[test]
+    fn image_limit_compares_encoded_bytes_in_whole_megabytes() {
+        let capture = Capture {
+            max_image_mb: 1,
+            ..Capture::default()
+        };
+        let limit = capture.max_image_bytes();
+        assert!(!exceeds_limit(1_048_575, limit));
+        assert!(!exceeds_limit(1_048_576, limit));
+        assert!(exceeds_limit(1_048_577, limit));
+        assert!(!exceeds_limit(1_048_577, None));
+    }
+
+    #[test]
     fn image_limit_skips_before_writing_origin() {
         let (_d, s) = store();
         let capture = Capture {
@@ -827,7 +1142,7 @@ mod tests {
             files: false,
             ..Capture::default()
         };
-        let payload = ClipboardPayload::Files(vec!["/a/b.txt".to_owned()]);
+        let payload = ClipboardPayload::Files(vec!["/a/b.txt".to_owned()].into());
         let item =
             build_item_with_settings(&s, &payload, &capture, &Sensitive::default(), false).unwrap();
         assert!(item.is_none());

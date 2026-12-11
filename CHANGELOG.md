@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.2.0](https://github.com/Reve-xy/EcoPasteSuper/releases/tag/v1.2.0) (2026-12-11)
+
+**EcoPasteSuper** is a personal Windows clipboard manager fork based on EcoPasteHub/EcoPaste and 3899/EcoPaste-Pro, maintained independently by Rêve.
+
+### ✨ Features
+
+- Code snippet detection (JSON / SQL / Rust / Python / JS / TS / Go / Java / C# / C++ / SVG / CSS) with Shiki syntax highlighting in the list.
+- Markdown detection with rich-text card rendering.
+- CMYK color support and paste color as HEX / RGB / CMYK from the context menu.
+- Windows command detection (regedit, gpedit.msc, etc.) with a Run command menu action.
+- Text selection toolbar: copy or paste the selected fragment directly.
+- Side-navigation layout as an alternative to the classic top bar.
+- Manual favorite ordering with drag & drop.
+- Storage stats dashboard: per-type size distribution, custom time range, batch cleanup by type with VACUUM.
+- Secondary content editor with CodeMirror, sub-type switching and quick actions (Ctrl+E).
+- Encrypted incremental sync and cloud backups over S3-compatible storage (Cloudflare R2, Aliyun OSS, or MinIO) or WebDAV. Sync intervals, scheduled backups, and snapshot retention can be configured separately.
+- Filter cloud sync by category or favorite status and choose whether to include file contents.
+- Upload local preferences to cloud storage and restore selected settings on another device. Export and import S3, WebDAV, and Device Transfer configurations as encrypted `.ecopastesync` files.
+- Pair devices on the local network, send items from the clipboard history context menu, or send automatically based on favorites, categories, and file rules. Failed automatic sends can be retried.
+- Quick paste with modifier + 1-9 / 0.
+- An option to show or hide the quick-paste shortcut badges.
+
+### 🐛 Bug Fixes
+
+- Windows autostart no longer logs access-denied on every startup for non-admin users.
+- Preview window self-heals when its native handle becomes unavailable after idle destroy.
+- All WebView2 windows now share one browser-arguments set to prevent environment creation failures (0x8007139F).
+- Restore external paste after the clipboard panel closes, and prevent a quick-paste shortcut from pasting twice.
+- Prevent the app from recording its own paste again. Preserve HTML and RTF when copying and pasting between Windows apps.
+- Keep keyboard input in the active app when the clipboard panel is pinned, and support numpad keys in the shortcut recorder.
+- Position the panel on the correct monitor in mixed-DPI setups, and preserve your selection as the pointer moves across items.
+- Refresh new entries when reopening the panel with “Scroll to top on open” disabled.
+- Save S3 and WebDAV credentials separately so updating one connection keeps the other connection's settings intact.
+- Preserve both HTML and RTF in mixed-format entries during cloud sync.
+- Skip automatic sending when a received Device Transfer entry is marked as a favorite.
+
+### ⚠️ Upgrade Notice
+
+- Windows x64 installer.
+
 ## [1.1.0](https://github.com/EcoPasteHub/EcoPaste/compare/v1.0.0...v1.1.0) (2026-07-22)
 
 ### ✨ Features

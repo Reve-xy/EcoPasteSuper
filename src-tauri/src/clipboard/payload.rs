@@ -9,7 +9,23 @@ pub enum ClipboardPayload {
     Text(TextPayload),
     Image(ImagePayload),
     /// 文件路径列表（裸路径，已由底层库去掉 `file://` 前缀并解码）。
-    Files(Vec<String>),
+    Files(FilePayload),
+}
+
+/// 文件采集结果，保留应用自身写回时使用的原始指纹。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePayload {
+    pub paths: Vec<String>,
+    pub original_content_hash: Option<String>,
+}
+
+impl From<Vec<String>> for FilePayload {
+    fn from(paths: Vec<String>) -> Self {
+        Self {
+            paths,
+            original_content_hash: None,
+        }
+    }
 }
 
 /// 文本载荷。同一次复制可能同时存在多种富文本表示，这里全部保留，

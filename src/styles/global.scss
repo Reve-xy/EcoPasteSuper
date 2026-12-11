@@ -18,6 +18,22 @@ html {
   }
 }
 
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  scroll-behavior: auto !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+// Complete component transitions promptly without remounting the Ant Design
+// provider when the preference changes. Keep loading indicators animated.
+html.reduce-motion :where([class*="-appear-active"], [class*="-enter-active"], [class*="-leave-active"]) {
+  animation-duration: 1ms !important;
+  animation-delay: 0s !important;
+  transition-duration: 1ms !important;
+}
+
 .os-scrollbar-handle {
   --os-handle-bg: var(--ant-color-text-quaternary);
   --os-handle-bg-hover: var(--ant-color-text-tertiary);

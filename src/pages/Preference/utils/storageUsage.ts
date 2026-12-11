@@ -7,10 +7,11 @@ interface StorageToneClass {
 
 /**
  * 把字节数格式化成侧栏里的紧凑存储标签。
+ * 对缺失 / 非法的字节数兜底为 0，避免上游字段缺失时整页渲染崩溃。
  */
 export function formatBytes(bytes: number) {
   const units = ["B", "KB", "MB", "GB", "TB"];
-  let size = bytes;
+  let size = Number.isFinite(bytes) ? bytes : 0;
   let unitIndex = 0;
 
   while (size >= 1024 && unitIndex < units.length - 1) {
@@ -24,23 +25,23 @@ export function formatBytes(bytes: number) {
 }
 
 /**
- * 用离散宽度表达本地数据总量所在档位，避免 inline style。
- */
-export function storageMeterClass(totalBytes: number) {
-  if (totalBytes <= 0) return "w-1/5";
-  if (totalBytes >= STORAGE_ERROR_BYTES) return "w-full";
-  if (totalBytes >= STORAGE_WARNING_BYTES) return "w-3/5";
-
-  return "w-1/5";
-}
-
-/**
  * 返回当前总量对应的目标档位，用于展示“当前 / 目标”。
  */
 export function storageTargetBytes(totalBytes: number) {
   if (totalBytes < STORAGE_WARNING_BYTES) return STORAGE_WARNING_BYTES;
 
   return STORAGE_ERROR_BYTES;
+}
+
+/**
+ * 按当前目标容量计算存储进度条宽度；极小占用保留一个细小的可见标记。
+ */
+export function storageMeterPercent(totalBytes: number) {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return 0;
+
+  const percent = (totalBytes / storageTargetBytes(totalBytes)) * 100;
+
+  return Math.min(100, Math.max(0.5, percent));
 }
 
 /**

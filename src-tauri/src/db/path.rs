@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use tauri::AppHandle;
@@ -8,9 +8,13 @@ use crate::core::Result;
 const DB_FILENAME: &str = "clipboard.db";
 
 pub fn db_path(app: &AppHandle) -> Result<PathBuf> {
+    db_path_in(&crate::core::paths::app_data_dir(app)?)
+}
+
+pub(super) fn db_path_in(data_dir: &Path) -> Result<PathBuf> {
     // 数据库连同 WAL 的两个 sidecar（-wal/-shm）落在独立 db 目录下。
     // dev/prod 的隔离由 core::paths 的环境子目录（dev/ vs prod/）保证，文件名不再带后缀。
-    let dir = crate::core::paths::db_dir(app)?;
+    let dir = crate::core::paths::db_dir(data_dir);
 
     std::fs::create_dir_all(&dir).with_context(|| format!("failed to create db dir at {dir:?}"))?;
 

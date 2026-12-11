@@ -1,3 +1,14 @@
+/// 所有 WebView2 窗口必须共享的附加浏览器参数。
+///
+/// WebView2 约束：同一 user-data-dir 在同一进程内只允许一套浏览器参数；任一窗口传入与
+/// 其它窗口不一致的参数，后续 webview 环境创建会以 `0x8007139F`（状态无效）失败。新增
+/// 窗口一律复用该常量；调整时必须同步 `tauri.conf.json` 中 clipboard 窗口的
+/// `additionalBrowserArgs` 字段，两处保持逐字符一致。
+///
+/// 当前取值即 wry 的默认参数，显式写出仅用于固定全窗口一致性；需要 CDP 调试时临时
+/// 追加 `--remote-debugging-port=9222`（测试后必须移除，发布构建绝不能携带）。
+pub const ADDITIONAL_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+
 /// Quotes one Windows command-line argument when it contains characters that
 /// would otherwise split or terminate the argument.
 pub fn quote_arg(value: impl AsRef<str>) -> String {

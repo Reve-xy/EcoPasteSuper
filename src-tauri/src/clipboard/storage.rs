@@ -13,8 +13,9 @@
 //! 缩略图的解码/缩放/编码不在复制热路径上——`store` 只写原图，缩略图由
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use anyhow::Context;
 use blake3::Hasher;
@@ -26,6 +27,12 @@ use crate::core::{AppError, Result};
 
 /// 缩略图最长边像素。仅用于列表预览，够清晰即可。
 const THUMBNAIL_MAX: u32 = 300;
+
+/// 生成中的缩略图（按图片身份 = 文件名去重，P05 / C11）：
+/// 同图并发请求只允许一个真正解码/编码，其余先取原图路径，
+/// 下一次请求（文件已落盘）即得缩略图，避免重复解码大图。
+static THUMBNAILS_IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// 剪贴板图片目录名，挂在 `core::paths::resources_dir` 下（与 `app-icons` 并列）。
 const IMAGES_DIR: &str = "clipboard-images";
@@ -69,13 +76,11 @@ impl ImageStore {
     }
 
     /// 重新绑定到当前真实数据根；数据目录热迁移后由存储命令调用。
-    pub fn rebase(&self, app: &AppHandle) -> Result<()> {
-        let next = crate::core::paths::resources_dir(app)?.join(IMAGES_DIR);
+    pub(crate) fn rebase(&self, resources_dir: &Path) {
         *self
             .images_root
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
-        Ok(())
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = resources_dir.join(IMAGES_DIR);
     }
 
     /// 落盘原图，返回 [`StoredImage`]。已存在的文件跳过写入（幂等）。
@@ -100,20 +105,44 @@ impl ImageStore {
 
     /// 确保缩略图存在并返回其绝对路径：已存在直接返回；否则读原图 → 解码 → 缩放 → 编码 PNG → 落盘。
     ///
-    /// 供 `get_clipboard_image_path(thumbnail=true)` 调用。把生成放在「读」而非「写」侧，
-    /// 既将解码/编码移出复制热路径，又因「返回前文件已确保存在」天然避免前端加载到半成品文件。
+    /// 供 `get_clipboard_image_path(thumbnail=true)` 调用（调用侧已在阻塞线程执行）。
+    /// 把生成放在「读」而非「写」侧，既将解码/编码移出复制热路径，又因「返回前
+    /// 文件已确保存在」天然避免前端加载到半成品文件。同图并发生成按文件名去重：
+    /// 生成中的并发请求先取原图路径，文件落盘后由下一次请求命中缓存。
     pub fn ensure_thumbnail(&self, file_name: &str) -> Result<PathBuf> {
         let thumb_path = self.thumbnail_path(file_name);
         if thumb_path.exists() {
             return Ok(thumb_path);
         }
 
+        {
+            let mut in_flight = THUMBNAILS_IN_FLIGHT
+                .lock()
+                .expect("thumbnail in-flight set poisoned");
+            if in_flight.contains(file_name) {
+                return Ok(self.origin_path(file_name));
+            }
+            in_flight.insert(file_name.to_owned());
+        }
+
+        let outcome = self.generate_thumbnail(file_name, &thumb_path);
+
+        THUMBNAILS_IN_FLIGHT
+            .lock()
+            .expect("thumbnail in-flight set poisoned")
+            .remove(file_name);
+
+        outcome
+    }
+
+    /// 实际生成一张缩略图（调用方持有去重标记）。
+    fn generate_thumbnail(&self, file_name: &str, thumb_path: &Path) -> Result<PathBuf> {
         let origin_path = self.origin_path(file_name);
         let origin_bytes = std::fs::read(&origin_path)
             .with_context(|| format!("failed to read origin image {origin_path:?}"))?;
         let thumb_bytes = encode_thumbnail(&origin_bytes)?;
-        write_if_absent(&thumb_path, &thumb_bytes)?;
-        Ok(thumb_path)
+        write_if_absent(thumb_path, &thumb_bytes)?;
+        Ok(thumb_path.to_path_buf())
     }
 
     /// 删除一张图片的原图与缩略图。缩略图懒生成、可能不存在，缺失文件视作成功（幂等）。
@@ -131,6 +160,55 @@ impl ImageStore {
         remove_dir_if_empty(origin.parent());
         remove_dir_if_empty(thumb.parent());
         Ok(())
+    }
+
+    fn recycled_path(&self, id: &str) -> PathBuf {
+        self.images_root()
+            .join("recycle")
+            .join(format!("{}.png", blake3::hash(id.as_bytes()).to_hex()))
+    }
+
+    /// 保存独立副本，使原图被删除后仍可撤销。
+    pub fn stash_recycled_image(&self, id: &str, file_name: &str) -> Result<()> {
+        validate_recycled_file_name(file_name)?;
+        let target = self.recycled_path(id);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).context("failed to create recycle image directory")?;
+        }
+        std::fs::copy(self.origin_path(file_name), target)
+            .context("failed to preserve deleted image")?;
+        Ok(())
+    }
+
+    /// 在恢复数据库记录之前恢复原图，失败时保留回收站条目供重试。
+    pub fn restore_recycled_image(&self, id: &str, file_name: &str) -> Result<()> {
+        validate_recycled_file_name(file_name)?;
+        let target = self.origin_path(file_name);
+        if target.exists() {
+            return Ok(());
+        }
+        let parent = target.parent().context("missing image directory")?;
+        std::fs::create_dir_all(parent).context("failed to create image directory")?;
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(parent).context("failed to stage restored image")?;
+        let mut source =
+            std::fs::File::open(self.recycled_path(id)).context("failed to open recycled image")?;
+        std::io::copy(&mut source, &mut temporary).context("failed to copy recycled image")?;
+        match temporary.persist_noclobber(target) {
+            Ok(_) => {}
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(anyhow::Error::new(err)
+                    .context("failed to restore image")
+                    .into())
+            }
+        }
+        Ok(())
+    }
+
+    /// 清理指定记录的回收副本，缺失视为已清理。
+    pub fn remove_recycled_image(&self, id: &str) -> Result<()> {
+        remove_if_present(&self.recycled_path(id))
     }
 
     /// 由文件名解析原图绝对路径（分片目录从文件名前 2 位推导）。供写回/粘贴使用。
@@ -156,6 +234,21 @@ impl ImageStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+}
+
+fn validate_recycled_file_name(file_name: &str) -> Result<()> {
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains(':')
+        || file_name.contains("..")
+        || !file_name.ends_with(".png")
+    {
+        return Err(crate::core::AppError::Clipboard(
+            "无效的图片文件名".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// 分片子目录名：取来源串前 2 个字符（hash 恒为 hex，必有 2 位）；
@@ -243,6 +336,29 @@ mod tests {
         let dir = tempdir_guard::TempDir::new();
         let store = ImageStore::for_test(dir.path().join("resources").join("clipboard-images"));
         (dir, store)
+    }
+
+    #[test]
+    fn recycled_image_can_be_restored_after_original_is_removed() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(8, 8),
+            width: 8,
+            height: 8,
+        };
+        let image = store.store(&payload).unwrap();
+        store
+            .stash_recycled_image("item-1", &image.file_name)
+            .unwrap();
+        store.remove(&image.file_name).unwrap();
+        assert!(!store.origin_path(&image.file_name).exists());
+        store
+            .restore_recycled_image("item-1", &image.file_name)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(store.origin_path(&image.file_name)).unwrap(),
+            payload.bytes
+        );
     }
 
     #[test]

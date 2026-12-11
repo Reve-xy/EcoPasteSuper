@@ -1,16 +1,19 @@
-import { emitTo } from "@tauri-apps/api/event";
-import { useEventListener, useMount } from "ahooks";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { useEventListener, useMount, useUnmount } from "ahooks";
 import {
   type FC,
   Fragment,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import {
-  type ContextMenuShowPayload,
   type ContextSubmenuGroupInput,
+  contextMenuRendered,
   getContextMenuPayload,
   getContextSubmenuPayload,
   hideContextMenus,
@@ -23,6 +26,7 @@ import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import type { ClipboardAction } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
+import { log } from "@/utils/log";
 import { formatShortcutDisplay } from "@/utils/shortcut";
 
 interface MenuSurfaceProps {
@@ -48,21 +52,62 @@ const MenuSurface: FC<MenuSurfaceProps> = (props) => {
   );
 };
 
+/** Subscribe before reading the current request, so a cold webview never misses its first menu. */
+function useMenuPayload<T extends { requestId?: number }>(
+  eventName: string,
+  read: () => Promise<T | null>,
+) {
+  const [payload, setPayload] = useState<T | null>(null);
+  const unlisten = useRef<(() => void) | undefined>(void 0);
+  const generation = useRef(0);
+  useMount(async () => {
+    const current = ++generation.current;
+    const apply = (next: T) => {
+      if (generation.current !== current) return;
+      setPayload((previous) => {
+        return (previous?.requestId ?? 0) > (next.requestId ?? 0)
+          ? previous
+          : next;
+      });
+    };
+    try {
+      const stop = await listen<T>(eventName, (event) => {
+        apply(event.payload);
+      });
+      if (generation.current !== current) {
+        stop();
+        return;
+      }
+      unlisten.current = stop;
+    } catch (error) {
+      log.warn("context menu subscription failed", error);
+    }
+    const pending = await read();
+    if (pending) apply(pending);
+  });
+  useUnmount(() => {
+    generation.current++;
+    unlisten.current?.();
+  });
+  useLayoutEffect(() => {
+    if (payload?.requestId) void contextMenuRendered(payload.requestId);
+  }, [payload]);
+  return [payload, setPayload] as const;
+}
+
 /**
  * Renders the root Windows custom context menu window.
  */
 const ContextMenu: FC = () => {
-  const [payload, setPayload] = useState<ContextMenuShowPayload | null>(null);
+  const [payload, setPayload] = useMenuPayload(
+    TAURI_EVENT.CONTEXT_MENU_SHOW,
+    getContextMenuPayload,
+  );
   const [activeSubmenuAction, setActiveSubmenuAction] =
     useState<ClipboardAction | null>(null);
-
-  useTauriListen<ContextMenuShowPayload>(
-    TAURI_EVENT.CONTEXT_MENU_SHOW,
-    (event) => {
-      setPayload(event.payload);
-      setActiveSubmenuAction(null);
-    },
-  );
+  useEffect(() => {
+    if (payload) setActiveSubmenuAction(null);
+  }, [payload]);
 
   const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
     if (event.payload.label !== WINDOW_LABEL.CONTEXT_MENU) return;
@@ -76,14 +121,6 @@ const ContextMenu: FC = () => {
     handleBeforeDestroy,
   );
 
-  useMount(async () => {
-    const latestPayload = await getContextMenuPayload();
-    if (!latestPayload) return;
-
-    setPayload(latestPayload);
-    setActiveSubmenuAction(null);
-  });
-
   useEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
 
@@ -93,12 +130,12 @@ const ContextMenu: FC = () => {
   const handlePick = async (action: ClipboardAction) => {
     if (!payload) return;
 
+    await hideContextMenus();
+
     await emitTo(WINDOW_LABEL.CLIPBOARD, TAURI_EVENT.CLIPBOARD_MENU_ACTION, {
       action,
       itemId: payload.itemId,
     });
-
-    await hideContextMenus();
   };
 
   const openSubmenu = (input: ShowContextSubmenuInput) => {
@@ -234,13 +271,9 @@ const ContextMenuItem: FC<ContextMenuItemProps> = (props) => {
  * Renders the secondary Windows custom context menu window.
  */
 export const ContextSubmenu: FC = () => {
-  const [payload, setPayload] = useState<ShowContextSubmenuInput | null>(null);
-
-  useTauriListen<ShowContextSubmenuInput>(
+  const [payload, setPayload] = useMenuPayload(
     TAURI_EVENT.CONTEXT_SUBMENU_SHOW,
-    (event) => {
-      setPayload(event.payload);
-    },
+    getContextSubmenuPayload,
   );
 
   const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
@@ -253,13 +286,6 @@ export const ContextSubmenu: FC = () => {
     TAURI_EVENT.WINDOW_BEFORE_DESTROY,
     handleBeforeDestroy,
   );
-
-  useMount(async () => {
-    const latestPayload = await getContextSubmenuPayload();
-    if (!latestPayload) return;
-
-    setPayload(latestPayload);
-  });
 
   useEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;

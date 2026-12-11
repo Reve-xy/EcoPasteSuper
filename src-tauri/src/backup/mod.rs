@@ -14,10 +14,10 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
-use rand::RngCore;
+use rand::TryRng;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{Sqlite, SqlitePool};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 use tauri::{AppHandle, Emitter, Manager};
 use tempfile::{NamedTempFile, TempDir};
 use walkdir::WalkDir;
@@ -25,7 +25,11 @@ use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::core::{AppError, Result};
+use crate::core::{paths, AppError, Result};
+use crate::i18n::commands::{localize, Key, Message};
+use crate::settings::{Settings, SettingsStore};
+
+pub(crate) use restore::recover_pending_overwrite;
 
 pub const BACKUP_EXTENSION: &str = "ecopastebak";
 pub const BACKUP_RECEIVED_EVENT: &str = "backup://received";
@@ -87,6 +91,8 @@ pub struct ImportHistoryBackupInput {
 #[serde(rename_all = "camelCase")]
 pub struct ImportHistoryBackupOptions {
     pub strategy: BackupImportStrategy,
+    #[serde(default)]
+    pub restore_settings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +223,20 @@ struct BackupSourcePaths {
 /// 导出当前环境历史数据库、资源文件和设置为 `.ecopastebak` 备份包。
 pub async fn export_history_backup(
     app: &AppHandle,
+    target_path: String,
+    options: ExportHistoryBackupOptions,
+) -> Result<ExportHistoryBackupResult> {
+    let storage = app.state::<paths::StoragePaths>();
+    let _guard = storage.switch_lock.lock().await;
+    let pool = app.state::<crate::db::DatabaseState>().pool().await;
+    let lang = crate::i18n::current_language(app);
+    export_backup(app, &pool, target_path, options)
+        .await
+        .map_err(|err| localize(err, lang))
+}
+
+async fn export_backup(
+    app: &AppHandle,
     pool: &SqlitePool,
     target_path: String,
     options: ExportHistoryBackupOptions,
@@ -255,20 +275,42 @@ pub async fn import_history_backup(
     input: ImportHistoryBackupInput,
     options: ImportHistoryBackupOptions,
 ) -> Result<ImportHistoryBackupResult> {
-    validate_import_options(&input, &options)?;
+    let lang = crate::i18n::current_language(app);
+    import_backup(app, db, input, options)
+        .await
+        .map_err(|err| localize(err, lang))
+}
+
+async fn import_backup(
+    app: &AppHandle,
+    db: &crate::db::DatabaseState,
+    input: ImportHistoryBackupInput,
+    options: ImportHistoryBackupOptions,
+) -> Result<ImportHistoryBackupResult> {
+    validate_import_options(&input)?;
 
     let path = PathBuf::from(input.path);
     ensure_backup_extension(&path)?;
     let payload = read_backup_payload(&path, input.password.as_deref())?;
     let temp = extract_payload_zip(&payload)?;
-    validate_extracted_payload(temp.path())?;
+    let restore_settings =
+        options.restore_settings || options.strategy == BackupImportStrategy::Overwrite;
+    validate_extracted_payload(temp.path(), restore_settings)?;
+
+    let _sync = if options.strategy == BackupImportStrategy::Overwrite {
+        Some(sync::SYNC_GATE.lock().await)
+    } else {
+        None
+    };
+    let storage = app.state::<paths::StoragePaths>();
+    let _guard = storage.switch_lock.lock().await;
 
     match options.strategy {
         BackupImportStrategy::Merge => {
             let pool = db.pool().await;
-            merge_import(app, &pool, temp.path(), &options).await
+            merge_import(app, &pool, temp.path(), restore_settings).await
         }
-        BackupImportStrategy::Overwrite => overwrite_import(app, db, temp.path(), &options).await,
+        BackupImportStrategy::Overwrite => overwrite_import(app, db, temp.path()).await,
     }
 }
 
@@ -290,7 +332,8 @@ pub fn emit_received_backup(
     path: PathBuf,
     source: BackupReceiveSource,
 ) -> Result<()> {
-    let mode = inspect_backup_file(&path)?;
+    let mode = inspect_backup_file(&path)
+        .map_err(|err| localize(err, crate::i18n::current_language(app)))?;
 
     let payload = BackupReceivedPayload {
         path: path.to_string_lossy().into_owned(),
@@ -405,10 +448,10 @@ fn validate_password_options(
     match options.mode {
         BackupExportMode::Encrypted => {
             let Some(password) = options.password.as_ref() else {
-                return app_error("请输入备份密码");
+                return app_error(Key::BackupPasswordRequired);
             };
             if password.chars().count() < 8 {
-                return app_error("备份密码至少需要 8 个字符");
+                return app_error(Key::BackupPasswordTooShort);
             }
 
             Ok(Some(Zeroizing::new(password.clone())))
@@ -419,7 +462,7 @@ fn validate_password_options(
                 .as_deref()
                 .is_some_and(|value| !value.is_empty())
             {
-                return app_error("明文备份不应包含密码");
+                return app_error(Key::BackupPlainWithPassword);
             }
 
             Ok(None)
@@ -427,15 +470,12 @@ fn validate_password_options(
     }
 }
 
-fn validate_import_options(
-    input: &ImportHistoryBackupInput,
-    _options: &ImportHistoryBackupOptions,
-) -> Result<()> {
+fn validate_import_options(input: &ImportHistoryBackupInput) -> Result<()> {
     let path = PathBuf::from(input.path.as_str());
     match inspect_backup_file(&path)? {
         BackupContainerMode::Encrypted => {
             if input.password.as_deref().is_none_or(str::is_empty) {
-                return app_error("请输入备份密码");
+                return app_error(Key::BackupPasswordRequired);
             }
         }
         BackupContainerMode::Plain => {
@@ -444,7 +484,7 @@ fn validate_import_options(
                 .as_deref()
                 .is_some_and(|value| !value.is_empty())
             {
-                return app_error("明文备份不应包含密码");
+                return app_error(Key::BackupPlainWithPassword);
             }
         }
     }
@@ -454,12 +494,12 @@ fn validate_import_options(
 
 fn normalize_backup_path(path: PathBuf) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {
-        return app_error("请选择备份保存位置");
+        return app_error(Key::BackupTargetRequired);
     }
 
     match path.extension().and_then(|value| value.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case(BACKUP_EXTENSION) => Ok(path),
-        Some(_) => app_error(format!("备份文件后缀必须是 .{BACKUP_EXTENSION}")),
+        Some(_) => app_error_detail(Key::BackupExtensionMismatch, format!(".{BACKUP_EXTENSION}")),
         None => Ok(path.with_extension(BACKUP_EXTENSION)),
     }
 }
@@ -469,7 +509,7 @@ fn ensure_backup_extension(path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    app_error(format!("请选择 .{BACKUP_EXTENSION} 备份文件"))
+    app_error(Key::BackupFileRequired)
 }
 
 async fn checkpoint_database(pool: &SqlitePool) -> Result<()> {
@@ -537,11 +577,7 @@ fn build_manifest(
 }
 
 fn current_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "windows"
-    }
+    std::env::consts::OS
 }
 
 /// 汇总备份允许写入包内的源路径，避免把日志、缓存、临时文件等环境杂项带进迁移包。
@@ -672,7 +708,9 @@ fn archive_path(prefix: &str, relative: &Path) -> Result<String> {
     }
     for part in relative.components() {
         let std::path::Component::Normal(value) = part else {
-            return app_error("backup path contains unsupported component");
+            return Err(AppError::Other(anyhow!(
+                "backup path contains unsupported component"
+            )));
         };
         let value = value
             .to_str()
@@ -757,24 +795,20 @@ struct EncryptedPayload {
 fn encrypt_payload(payload: &[u8], password: &str) -> Result<EncryptedPayload> {
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut salt)
+        .context("failed to generate backup salt")?;
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut nonce)
+        .context("failed to generate backup nonce")?;
 
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    let params = Params::new(
+    let cipher = password_cipher(
+        password,
+        &salt,
         ARGON2_MEMORY_KIB,
         ARGON2_TIME_COST,
         ARGON2_PARALLELISM,
-        Some(KEY_LEN),
-    )
-    .context("failed to build argon2 params")?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    argon2
-        .hash_password_into(password.as_bytes(), &salt, key.as_mut())
-        .context("failed to derive backup key")?;
-
-    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref())
-        .context("failed to initialize backup cipher")?;
+    )?;
     let nonce = XNonce::from(nonce);
     let ciphertext = cipher
         .encrypt(&nonce, payload)
@@ -830,7 +864,7 @@ fn read_backup_payload(path: &Path, password: Option<&str>) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     if !bytes.starts_with(MAGIC) {
-        return app_error("不是有效的 EcoPaste 备份文件");
+        return app_error(Key::BackupFileInvalid);
     }
 
     let mut cursor = Cursor::new(bytes.as_slice());
@@ -838,13 +872,13 @@ fn read_backup_payload(path: &Path, password: Option<&str>) -> Result<Vec<u8>> {
     let header = read_container_header_after_magic(&mut cursor)?;
     let ciphertext_start = cursor.position() as usize;
     let Some(kdf) = header.kdf else {
-        return app_error("加密备份文件头无效");
+        return app_error(Key::EncryptedHeaderInvalid);
     };
     let Some(cipher) = header.cipher else {
-        return app_error("加密备份文件头无效");
+        return app_error(Key::EncryptedHeaderInvalid);
     };
     let Some(password) = password else {
-        return app_error("请输入备份密码");
+        return app_error(Key::BackupPasswordRequired);
     };
 
     decrypt_payload(&bytes[ciphertext_start..], password, &kdf, &cipher)
@@ -857,33 +891,76 @@ fn decrypt_payload(
     cipher_header: &CipherHeader,
 ) -> Result<Vec<u8>> {
     if kdf.algorithm != "argon2id" || cipher_header.algorithm != "xchacha20poly1305" {
-        return app_error("暂不支持该备份加密格式");
+        return app_error(Key::BackupEncryptionUnsupported);
     }
     if kdf.salt.len() != SALT_LEN || cipher_header.nonce.len() != NONCE_LEN {
-        return app_error("加密备份文件头无效");
+        return app_error(Key::EncryptedHeaderInvalid);
     }
 
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    let params = Params::new(
+    let cipher = password_cipher(
+        password,
+        &kdf.salt,
         kdf.memory_kib,
         kdf.time_cost,
         kdf.parallelism,
-        Some(KEY_LEN),
-    )
-    .context("failed to build argon2 params")?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    argon2
-        .hash_password_into(password.as_bytes(), &kdf.salt, key.as_mut())
-        .context("failed to derive backup key")?;
-
-    let cipher =
-        XChaCha20Poly1305::new_from_slice(key.as_ref()).context("failed to initialize cipher")?;
+    )?;
     let mut nonce = [0u8; NONCE_LEN];
     nonce.copy_from_slice(&cipher_header.nonce);
     let nonce = XNonce::from(nonce);
     cipher
         .decrypt(&nonce, ciphertext)
-        .map_err(|_| AppError::Other(anyhow!("备份密码不正确或文件已损坏")))
+        .map_err(|_| app_error_value(Key::BackupPasswordWrong))
+}
+
+/// 备份与同步配置文件使用相同的 Argon2id 密钥派生和加密原语。
+fn password_cipher(
+    password: &str,
+    salt: &[u8],
+    memory_kib: u32,
+    time_cost: u32,
+    parallelism: u32,
+) -> Result<XChaCha20Poly1305> {
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    let params = Params::new(memory_kib, time_cost, parallelism, Some(KEY_LEN))
+        .context("failed to build argon2 params")?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), salt, key.as_mut())
+        .context("failed to derive encryption key")?;
+
+    Ok(XChaCha20Poly1305::new_from_slice(key.as_ref()).context("failed to initialize cipher")?)
+}
+
+/// 同步对象的内存密封格式：复用备份容器头（magic + 头长 + JSON 头）+ 密文。
+/// 增量包与图片字节走同一加密体系（Argon2id + XChaCha20-Poly1305），
+/// S3 侧只存密文。供 `backup::sync` 使用。
+pub(crate) fn seal_bytes(payload: &[u8], password: &str) -> Result<Vec<u8>> {
+    let encrypted = encrypt_payload(payload, password)?;
+
+    let mut sealed = Vec::with_capacity(64 + encrypted.ciphertext.len());
+    write_header(&mut sealed, &encrypted.header)?;
+    sealed.extend_from_slice(&encrypted.ciphertext);
+
+    Ok(sealed)
+}
+
+/// 解开 [`seal_bytes`] 的密封数据；密码错误或数据损坏返回错误。
+pub(crate) fn unseal_bytes(sealed: &[u8], password: &str) -> Result<Vec<u8>> {
+    if !sealed.starts_with(MAGIC) {
+        return app_error(Key::SyncObjectInvalid);
+    }
+
+    let mut cursor = Cursor::new(sealed);
+    cursor.set_position(MAGIC.len() as u64);
+    let header = read_container_header_after_magic(&mut cursor)?;
+    let ciphertext_start = cursor.position() as usize;
+    let Some(kdf) = header.kdf else {
+        return app_error(Key::SyncHeaderInvalid);
+    };
+    let Some(cipher) = header.cipher else {
+        return app_error(Key::SyncHeaderInvalid);
+    };
+
+    decrypt_payload(&sealed[ciphertext_start..], password, &kdf, &cipher)
 }
 
 fn extract_payload_zip(payload: &[u8]) -> Result<TempDir> {
@@ -897,19 +974,20 @@ fn extract_payload_zip(payload: &[u8]) -> Result<TempDir> {
     Ok(temp)
 }
 
-fn validate_extracted_payload(root: &Path) -> Result<()> {
-    if !root.join(MANIFEST_FILENAME).exists() {
-        return app_error("备份文件缺少 manifest.json");
+fn validate_extracted_payload(root: &Path, restore_settings: bool) -> Result<()> {
+    if !root.join(MANIFEST_FILENAME).is_file() {
+        return app_error(Key::BackupManifestMissing);
     }
-    if !root.join(DB_ARCHIVE_DIR).join(DB_FILENAME).exists() {
-        return app_error("备份文件缺少历史数据库");
+    if !root.join(DB_ARCHIVE_DIR).join(DB_FILENAME).is_file() {
+        return app_error(Key::BackupDatabaseMissing);
     }
-    if !root
-        .join(CONFIG_ARCHIVE_DIR)
-        .join(SETTINGS_FILENAME)
-        .exists()
+    if restore_settings
+        && !root
+            .join(CONFIG_ARCHIVE_DIR)
+            .join(SETTINGS_FILENAME)
+            .is_file()
     {
-        return app_error("备份文件缺少设置文件");
+        return app_error(Key::BackupSettingsMissing);
     }
 
     Ok(())
@@ -928,7 +1006,7 @@ fn inspect_backup_reader<R: Read>(reader: &mut R) -> Result<BackupContainerMode>
         return Ok(BackupContainerMode::Plain);
     }
 
-    app_error("不是有效的 EcoPaste 备份文件")
+    app_error(Key::BackupFileInvalid)
 }
 
 fn read_container_header_after_magic<R: Read>(reader: &mut R) -> Result<ContainerHeader> {
@@ -938,7 +1016,7 @@ fn read_container_header_after_magic<R: Read>(reader: &mut R) -> Result<Containe
         .context("failed to read backup header length")?;
     let header_len = u32::from_le_bytes(len) as usize;
     if header_len == 0 || header_len > 64 * 1024 {
-        return app_error("备份文件头无效");
+        return app_error(Key::BackupHeaderInvalid);
     }
 
     let mut header = vec![0u8; header_len];
@@ -948,7 +1026,7 @@ fn read_container_header_after_magic<R: Read>(reader: &mut R) -> Result<Containe
     let header: ContainerHeader =
         serde_json::from_slice(&header).context("failed to parse backup header")?;
     if header.format_version != FORMAT_VERSION {
-        return app_error("暂不支持该备份格式版本");
+        return app_error(Key::BackupFormatVersionUnsupported);
     }
 
     Ok(header)
@@ -958,66 +1036,97 @@ async fn merge_import(
     app: &AppHandle,
     pool: &SqlitePool,
     root: &Path,
-    _options: &ImportHistoryBackupOptions,
+    restore_settings: bool,
 ) -> Result<ImportHistoryBackupResult> {
+    let store = app.state::<SettingsStore>();
+    let (result, restored_settings) = merge_backup_data(
+        pool,
+        &store,
+        root,
+        &paths::resources_dir(app)?,
+        restore_settings,
+    )
+    .await?;
+    crate::db::items::bump_write_epoch();
+    emit_clipboard_imported(app);
+    if let Some(next) = restored_settings {
+        apply_imported_settings(app, &next);
+    }
+
+    Ok(result)
+}
+
+/// 设置明确选中时才读取和预校验。历史事务在设置落盘后提交，避免设置错误造成部分导入。
+async fn merge_backup_data(
+    pool: &SqlitePool,
+    store: &SettingsStore,
+    root: &Path,
+    live_resources: &Path,
+    restore_settings: bool,
+) -> Result<(ImportHistoryBackupResult, Option<Settings>)> {
+    let patch = if restore_settings {
+        Some(read_merge_settings(store, root)?)
+    } else {
+        None
+    };
+
     let db_path = root.join(DB_ARCHIVE_DIR).join(DB_FILENAME);
     let backup_pool = open_backup_db(&db_path).await?;
-    let outcome = merge_history(pool, &backup_pool).await?;
+    let merged = merge_history(pool, &backup_pool).await;
+    backup_pool.close().await;
+    let (tx, outcome) = merged?;
     let resources = root.join(RESOURCES_ARCHIVE_DIR);
-    let imported_resources =
-        copy_dir_missing(&resources, &crate::core::paths::resources_dir(app)?)?;
-    emit_clipboard_imported(app);
+    let imported_resources = copy_dir_missing(&resources, live_resources)?;
+    let updated = patch
+        .map(|patch| store.update_with_previous(patch))
+        .transpose()
+        .map_err(|err| app_error_detail_value(Key::BackupSettingsInvalid, err))?;
 
-    let settings_path = root.join(CONFIG_ARCHIVE_DIR).join(SETTINGS_FILENAME);
-    let patch = read_json_file(&settings_path)?;
-    let next = app
-        .state::<crate::settings::SettingsStore>()
-        .update(patch)?;
-    emit_settings_updated(app, &next);
+    if let Err(err) = tx.commit().await {
+        if let Some((previous, next)) = updated {
+            if let Err(rollback) = store.rollback_update(previous, &next) {
+                log::error!("failed to roll back merged settings: {rollback}");
+            }
+        }
+        return Err(anyhow::Error::new(err)
+            .context("failed to commit import")
+            .into());
+    }
 
-    Ok(ImportHistoryBackupResult {
+    let result = ImportHistoryBackupResult {
         strategy: BackupImportStrategy::Merge,
         imported_items: outcome.imported_items,
         skipped_items: outcome.skipped_items,
         imported_resources,
-        imported_settings: true,
+        imported_settings: restore_settings,
         requires_restart: false,
-    })
+    };
+    Ok((result, updated.map(|(_, next)| next)))
+}
+
+fn read_merge_settings(store: &SettingsStore, root: &Path) -> Result<serde_json::Value> {
+    let path = root.join(CONFIG_ARCHIVE_DIR).join(SETTINGS_FILENAME);
+    let result = SettingsStore::read_backup_patch(&path).and_then(|patch| {
+        store.validate_patch(patch.clone())?;
+        Ok(patch)
+    });
+    result.map_err(|err| app_error_detail_value(Key::BackupSettingsInvalid, err))
 }
 
 async fn overwrite_import(
     app: &AppHandle,
     db: &crate::db::DatabaseState,
     root: &Path,
-    _options: &ImportHistoryBackupOptions,
 ) -> Result<ImportHistoryBackupResult> {
+    let live = paths::app_data_dir(app)?;
+    let prepared = restore::prepare(root, &live).await?;
     let _pause_guard = pause_watcher(app);
-
-    let db_src = root.join(DB_ARCHIVE_DIR).join(DB_FILENAME);
-    let app_for_db = app.clone();
-    db.close_and_replace(|| {
-        let app = app_for_db.clone();
-        let db_src = db_src.clone();
-        async move {
-            replace_live_database(&app, &db_src)?;
-            crate::db::init(&app).await
-        }
-    })
-    .await?;
-
-    let resources_src = root.join(RESOURCES_ARCHIVE_DIR);
-    if resources_src.exists() {
-        replace_dir(&resources_src, &crate::core::paths::resources_dir(app)?)?;
-    }
+    let store = app.state::<SettingsStore>();
+    prepared.replace(&live, db, &store).await?;
 
     refresh_apps_registry(app).await;
     emit_clipboard_imported(app);
-
-    let settings_path = root.join(CONFIG_ARCHIVE_DIR).join(SETTINGS_FILENAME);
-    let next = app
-        .state::<crate::settings::SettingsStore>()
-        .replace_from_file(&settings_path)?;
-    emit_settings_updated(app, &next);
+    apply_imported_settings(app, &store.snapshot());
 
     Ok(ImportHistoryBackupResult {
         strategy: BackupImportStrategy::Overwrite,
@@ -1038,7 +1147,6 @@ async fn open_backup_db(path: &Path) -> Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .read_only(true)
-        .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
 
     Ok(SqlitePoolOptions::new()
@@ -1048,18 +1156,31 @@ async fn open_backup_db(path: &Path) -> Result<SqlitePool> {
         .with_context(|| format!("failed to open backup database at {path:?}"))?)
 }
 
-async fn merge_history(current: &SqlitePool, backup: &SqlitePool) -> Result<MergeOutcome> {
+/// 汇总历史到尚未提交的事务，调用方验证资源和可选设置后再提交。
+async fn merge_history(
+    current: &SqlitePool,
+    backup: &SqlitePool,
+) -> Result<(Transaction<'static, Sqlite>, MergeOutcome)> {
     let mut tx = current.begin().await.context("failed to begin import")?;
     merge_groups(&mut tx, backup).await?;
     merge_apps(&mut tx, backup).await?;
     merge_file_type_icons(&mut tx, backup).await?;
     let outcome = merge_items(&mut tx, backup).await?;
-    tx.commit().await.context("failed to commit import")?;
-
-    Ok(outcome)
+    Ok((tx, outcome))
 }
 
 async fn merge_groups(tx: &mut sqlx::Transaction<'_, Sqlite>, backup: &SqlitePool) -> Result<()> {
+    let has_retention = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard_groups') WHERE name = 'retention_days')",
+    )
+    .fetch_one(backup)
+    .await
+    .context("failed to check backup group retention column")?;
+    let select = if has_retention {
+        "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at, retention_days FROM clipboard_groups"
+    } else {
+        "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at, NULL FROM clipboard_groups"
+    };
     let rows = sqlx::query_as::<
         _,
         (
@@ -1070,10 +1191,9 @@ async fn merge_groups(tx: &mut sqlx::Transaction<'_, Sqlite>, backup: &SqlitePoo
             i64,
             DateTime<Utc>,
             DateTime<Utc>,
+            Option<u32>,
         ),
-    >(
-        "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at FROM clipboard_groups",
-    )
+    >(select)
     .fetch_all(backup)
     .await
     .context("failed to read backup groups")?;
@@ -1081,8 +1201,8 @@ async fn merge_groups(tx: &mut sqlx::Transaction<'_, Sqlite>, backup: &SqlitePoo
     for row in rows {
         sqlx::query(
             "INSERT OR IGNORE INTO clipboard_groups \
-             (id, name, icon, is_hidden, sort_order, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (id, name, icon, is_hidden, sort_order, created_at, updated_at, retention_days) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.0)
         .bind(row.1)
@@ -1091,6 +1211,7 @@ async fn merge_groups(tx: &mut sqlx::Transaction<'_, Sqlite>, backup: &SqlitePoo
         .bind(row.4)
         .bind(row.5)
         .bind(row.6)
+        .bind(row.7)
         .execute(&mut **tx)
         .await
         .context("failed to import group")?;
@@ -1171,7 +1292,7 @@ async fn merge_items(
 ) -> Result<MergeOutcome> {
     let rows = sqlx::query_as::<_, BackupItemRow>(
         "SELECT id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, \
-         summary, file_types, size, width, height, use_count, is_favorite, is_pinned, platform, note, \
+         summary, file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive, platform, note, \
          created_at, updated_at FROM clipboard_items ORDER BY created_at ASC",
     )
     .fetch_all(backup)
@@ -1197,9 +1318,9 @@ async fn merge_items(
         sqlx::query(
             "INSERT OR IGNORE INTO clipboard_items \
              (id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, \
-              summary, file_types, size, width, height, use_count, is_favorite, is_pinned, platform, note, \
+              summary, file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive, platform, note, \
               created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.id)
         .bind(row.kind)
@@ -1217,6 +1338,7 @@ async fn merge_items(
         .bind(row.use_count)
         .bind(row.is_favorite)
         .bind(row.is_pinned)
+        .bind(row.is_sensitive)
         .bind(row.platform)
         .bind(row.note)
         .bind(row.created_at)
@@ -1251,6 +1373,7 @@ struct BackupItemRow {
     use_count: i64,
     is_favorite: bool,
     is_pinned: bool,
+    is_sensitive: bool,
     platform: String,
     note: Option<String>,
     created_at: DateTime<Utc>,
@@ -1284,21 +1407,6 @@ fn pause_watcher(app: &AppHandle) -> WatcherPauseRestore {
     }
 }
 
-/// 用备份数据库替换当前主数据库，并移除旧 WAL / SHM sidecar。
-fn replace_live_database(app: &AppHandle, src: &Path) -> Result<()> {
-    let dst = crate::db::db_path(app)?;
-    copy_file_to(src, &dst)?;
-
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{suffix}", dst.display()));
-        if sidecar.exists() {
-            fs::remove_file(&sidecar).with_context(|| format!("failed to remove {sidecar:?}"))?;
-        }
-    }
-
-    Ok(())
-}
-
 /// 覆盖导入后从新数据库重建来源应用内存缓存。
 async fn refresh_apps_registry(app: &AppHandle) {
     let Some(registry) = app.try_state::<crate::clipboard::AppsRegistry>() else {
@@ -1308,11 +1416,6 @@ async fn refresh_apps_registry(app: &AppHandle) {
     if let Err(err) = registry.load_from_db().await {
         log::warn!("refresh apps registry after backup overwrite failed: {err}");
     }
-}
-
-fn read_json_file(path: &Path) -> Result<serde_json::Value> {
-    let content = fs::read_to_string(path).with_context(|| format!("failed to read {path:?}"))?;
-    Ok(serde_json::from_str(&content).with_context(|| format!("failed to parse {path:?}"))?)
 }
 
 fn copy_file_to(src: &Path, dst: &Path) -> Result<()> {
@@ -1326,15 +1429,13 @@ fn copy_file_to(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<u64> {
-    if !src.exists() {
-        return Ok(0);
+    if !src.is_dir() {
+        return Err(anyhow!("backup resources path is not a directory").into());
     }
 
     let mut copied = 0;
-    for entry in WalkDir::new(src)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-    {
+    for entry in WalkDir::new(src) {
+        let entry = entry.context("failed to walk backup resources")?;
         let path = entry.path();
         let relative = path
             .strip_prefix(src)
@@ -1350,6 +1451,9 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<u64> {
             continue;
         }
 
+        if !entry.file_type().is_file() {
+            return Err(anyhow!("unsupported entry in backup resources: {path:?}").into());
+        }
         copy_file_to(path, &target)?;
         copied += 1;
     }
@@ -1363,10 +1467,8 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<u64> {
     }
 
     let mut copied = 0;
-    for entry in WalkDir::new(src)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-    {
+    for entry in WalkDir::new(src) {
+        let entry = entry.context("failed to walk backup resources")?;
         let path = entry.path();
         if !entry.file_type().is_file() {
             continue;
@@ -1380,20 +1482,22 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<u64> {
             continue;
         }
 
-        copy_file_to(path, &target)?;
-        copied += 1;
+        let parent = target.parent().context("backup resource has no parent")?;
+        fs::create_dir_all(parent).context("failed to prepare backup resource directory")?;
+        let mut file = NamedTempFile::new_in(parent).context("failed to stage backup resource")?;
+        copy_file_into_writer(path, &mut file)?;
+        match file.persist_noclobber(&target) {
+            Ok(_) => copied += 1,
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(anyhow::Error::new(err.error)
+                    .context("failed to install backup resource")
+                    .into())
+            }
+        }
     }
 
     Ok(copied)
-}
-
-fn replace_dir(src: &Path, dst: &Path) -> Result<()> {
-    if dst.exists() {
-        fs::remove_dir_all(dst).with_context(|| format!("failed to remove {dst:?}"))?;
-    }
-    copy_dir_all(src, dst)?;
-
-    Ok(())
 }
 
 fn emit_clipboard_imported(app: &AppHandle) {
@@ -1409,10 +1513,9 @@ fn emit_clipboard_imported(app: &AppHandle) {
     }
 }
 
-fn emit_settings_updated(app: &AppHandle, settings: &crate::settings::Settings) {
-    if let Err(err) = app.emit("settings://updated", settings) {
-        log::warn!("emit settings import update failed: {err}");
-    }
+fn apply_imported_settings(app: &AppHandle, settings: &Settings) {
+    crate::commands::apply_settings_side_effects(app, settings);
+    crate::commands::emit_settings_updated(app, settings);
 }
 
 fn copy_file_into_writer<W: Write>(path: &Path, writer: &mut W) -> Result<()> {
@@ -1446,13 +1549,96 @@ fn dir_size(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
-fn app_error<T>(message: impl Into<String>) -> Result<T> {
-    Err(AppError::Other(anyhow!(message.into())))
+/// 用户可见错误只带文案键，到模块边界再经 `localize` 按当前语言翻译。
+pub(crate) fn app_error_value(key: Key) -> AppError {
+    AppError::Other(anyhow::Error::new(Message::new(key)))
 }
+
+pub(crate) fn app_error_detail_value(key: Key, detail: impl std::fmt::Display) -> AppError {
+    AppError::Other(anyhow::Error::new(Message::with_detail(key, detail)))
+}
+
+pub(crate) fn app_error<T>(key: Key) -> Result<T> {
+    Err(app_error_value(key))
+}
+
+fn app_error_detail<T>(key: Key, detail: impl std::fmt::Display) -> Result<T> {
+    Err(app_error_detail_value(key, detail))
+}
+
+pub(crate) mod config_file;
+pub(crate) mod profile;
+mod restore;
+pub mod s3;
+mod schedule;
+mod snapshot;
+pub mod sync;
+pub mod webdav;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn merge_restores_preferences_only_when_requested_and_checks_them_before_writing_history()
+    {
+        use crate::db::test_support::memory_pool;
+        use crate::settings::Language;
+
+        let source = tempfile::tempdir().unwrap();
+        let live = tempfile::tempdir().unwrap();
+        let archive = crate::db::init::init_in(source.path()).await.unwrap();
+        sqlx::query("INSERT INTO clipboard_items (id, kind, content, content_hash, platform, created_at, updated_at) VALUES ('from-backup', 'text', 'fixture', 'fixture', 'windows', '2026-12-01T01:00:00Z', '2026-12-01T01:00:00Z')")
+            .execute(&archive).await.unwrap();
+        archive.close().await;
+        let source_config = paths::config_dir_in(source.path());
+        fs::create_dir_all(&source_config).unwrap();
+        let source_settings = source_config.join(SETTINGS_FILENAME);
+        fs::write(&source_settings, r#"{"appearance":{"language":17}}"#).unwrap();
+        let store = SettingsStore::new_in(&paths::config_dir_in(live.path())).unwrap();
+        store
+            .update(serde_json::json!({ "appearance": { "language": Language::ZhCN } }))
+            .unwrap();
+        let pool = memory_pool().await;
+        let resources = paths::resources_dir_in(live.path());
+
+        assert!(
+            merge_backup_data(&pool, &store, source.path(), &resources, true)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM clipboard_items")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+
+        let options: ImportHistoryBackupOptions =
+            serde_json::from_value(serde_json::json!({ "strategy": "merge" })).unwrap();
+        let (merged, next) = merge_backup_data(
+            &pool,
+            &store,
+            source.path(),
+            &resources,
+            options.restore_settings,
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged.imported_items, 1);
+        assert!(!merged.imported_settings && next.is_none());
+        assert_eq!(store.snapshot().appearance.language, Language::ZhCN);
+
+        fs::write(&source_settings, r#"{"appearance":{"language":"en-US"}}"#).unwrap();
+        let (merged, next) = merge_backup_data(&pool, &store, source.path(), &resources, true)
+            .await
+            .unwrap();
+        assert_eq!(merged.skipped_items, 1);
+        assert!(merged.imported_settings);
+        assert_eq!(next.unwrap().appearance.language, Language::EnUS);
+        assert_eq!(store.snapshot().appearance.language, Language::EnUS);
+    }
     use std::io::Cursor;
     use tempfile::tempdir;
     use zip::ZipArchive;
@@ -1553,7 +1739,7 @@ mod tests {
         let mut names = Vec::new();
         for index in 0..archive.len() {
             let file = archive.by_index(index).unwrap();
-            names.push(file.name().to_owned());
+            names.push(file.name().expect("valid archive entry name").into_owned());
         }
         names.sort();
 
@@ -1566,5 +1752,150 @@ mod tests {
                 "resources/clipboard-images/origin/demo.png",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn merge_preserves_is_sensitive_flag() {
+        use crate::db::items::{content_hash, insert_item};
+        use crate::db::models::{ClipboardItem, ClipboardKind, Platform};
+        use crate::db::test_support::memory_pool;
+        use chrono::DateTime;
+
+        // The backup pool stands in for a real backup database, which is a
+        // snapshot of the live clipboard.db and therefore already carries the
+        // `is_sensitive` flag written by the production insert path.
+        let backup = memory_pool().await;
+        let current = memory_pool().await;
+
+        let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let content = "AKIAIOSFODNN7EXAMPLE".to_owned();
+        let item = ClipboardItem {
+            id: "secret-1".to_owned(),
+            kind: ClipboardKind::Text,
+            sub_kind: None,
+            code_language: None,
+            group_id: None,
+            source_app_id: None,
+            content_hash: content_hash(ClipboardKind::Text, &content),
+            content,
+            search_text: None,
+            summary: None,
+            file_types: None,
+            size: None,
+            width: None,
+            height: None,
+            use_count: 1,
+            favorite_order: None,
+            is_favorite: false,
+            is_pinned: false,
+            is_sensitive: true,
+            platform: Platform::Macos,
+            note: None,
+            created_at: ts,
+            updated_at: ts,
+            sync_rev: None,
+            expires_at: None,
+            source_app_name: None,
+            source_app_icon_file: None,
+            source_app_icon_path: None,
+            image_thumbnail_path: None,
+            file_entries: None,
+            files_preview_kind: None,
+            available_actions: Vec::new(),
+            color_preview: None,
+            display_created_at: String::new(),
+        };
+        insert_item(&backup, &item).await.unwrap();
+
+        let (tx, outcome) = merge_history(&current, &backup).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            outcome.imported_items, 1,
+            "sensitive item should be imported"
+        );
+
+        // Regression: the merge SELECT/INSERT used to omit `is_sensitive`, so
+        // every imported row silently fell back to the column DEFAULT (0) and
+        // secrets were rendered in plaintext. The flag must survive the merge.
+        let imported: bool =
+            sqlx::query_scalar("SELECT is_sensitive FROM clipboard_items WHERE id = ?")
+                .bind("secret-1")
+                .fetch_one(&current)
+                .await
+                .unwrap();
+        assert!(
+            imported,
+            "merged sensitive item must keep is_sensitive = true"
+        );
+    }
+
+    /// 使用统计的备份边界：合并导入不合并统计（重复导入不使计数翻倍）；
+    /// 覆盖导入是数据库替换 + 重新 init，重跑完整迁移集对分类日桶幂等。
+    #[tokio::test]
+    async fn backup_boundaries_keep_usage_statistics_consistent() {
+        use crate::db::metrics;
+        use crate::db::test_support::{memory_pool, TempDbDir};
+        use sqlx::migrate::Migrator;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let current = memory_pool().await;
+        let backup = memory_pool().await;
+
+        metrics::record_capture_event(&current, None, 1, false, "text", None)
+            .await
+            .unwrap();
+        metrics::record_capture_event(&backup, Some("app-1"), 3, false, "image", None)
+            .await
+            .unwrap();
+
+        // 合并导入：剪贴板历史照常合并，使用统计保持当前库原值。
+        let (tx, _) = merge_history(&current, &backup).await.unwrap();
+        tx.commit().await.unwrap();
+        let buckets: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT category, capture_count FROM clipboard_daily_category_metrics \
+             ORDER BY category",
+        )
+        .fetch_all(&current)
+        .await
+        .unwrap();
+        assert_eq!(
+            buckets,
+            vec![("text".to_owned(), 1)],
+            "merge import must not merge usage statistics"
+        );
+
+        // 覆盖导入语义：替换后的备份库重新 init 时重跑迁移集；
+        // 已含分类日桶的新备份重跑迁移必须是幂等 no-op。
+        let temp = TempDbDir::new("backup-category");
+        let options = SqliteConnectOptions::new()
+            .filename(temp.path().join("backup.db"))
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let migrations = Migrator::new(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations")
+                .as_path(),
+        )
+        .await
+        .unwrap();
+        migrations.run(&pool).await.unwrap();
+        metrics::record_capture_event(&pool, None, 2, false, "url", None)
+            .await
+            .unwrap();
+
+        migrations.run(&pool).await.unwrap();
+        let preserved: i64 = sqlx::query_scalar(
+            "SELECT capture_count FROM clipboard_daily_category_metrics WHERE category = 'url'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(preserved, 1, "re-running migrations must keep buckets");
+
+        pool.close().await;
     }
 }

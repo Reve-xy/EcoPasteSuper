@@ -64,7 +64,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
       </div>
 
       <nav
-        className="flex flex-1 flex-col gap-0.5 px-3 pb-3"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-3 pb-3"
         data-tauri-drag-region
       >
         {preferenceTabs.map((tab) => {
@@ -76,8 +76,9 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
 
           return (
             <button
+              aria-current={selected ? "page" : void 0}
               className={cn(
-                "group relative flex h-10 w-full cursor-pointer items-center gap-2 rounded-1.75 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 focus-visible:ring-ant-primary motion-reduce:transition-none",
+                "group relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 rounded-1.75 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 focus-visible:ring-ant-primary motion-reduce:transition-none",
                 selected
                   ? meta.activeClass
                   : "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
